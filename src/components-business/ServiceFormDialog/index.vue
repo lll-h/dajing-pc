@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Delete, Picture, Plus } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type {
   FormInstance,
   FormRules,
@@ -14,6 +14,7 @@ import { uploadGeneralFile } from '@/api/modules/file'
 import { SERVICE_TYPE_OPTIONS } from '@/constants/dicts'
 import { ServiceShelfStatus, ServiceType } from '@/enum/status'
 import type { ServiceForm } from '@/types/business'
+import { API_BASE_URL } from '@/utils/request'
 
 const props = withDefaults(
   defineProps<{
@@ -36,6 +37,10 @@ const emit = defineEmits<{
 
 const formRef = ref<FormInstance>()
 const coverUploading = ref(false)
+const coverLocalPreview = reactive({
+  key: '',
+  url: '',
+})
 
 const localVisible = computed({
   get: () => props.visible,
@@ -60,6 +65,7 @@ function buildEmptyForm(): ServiceForm {
     priceText: '',
     price: undefined,
     cycleDays: undefined,
+    cycleNegotiable: false,
     supportCma: false,
     supportCnas: false,
     supportUrgent: false,
@@ -82,6 +88,10 @@ function parseCycleDaysFromText(text?: string) {
   return Number.isFinite(value) ? value : undefined
 }
 
+function parseCycleNegotiableFromText(text?: string) {
+  return /面议|商议/.test(String(text || ''))
+}
+
 function formatMoney(value?: number) {
   if (typeof value !== 'number' || Number.isNaN(value)) return '--'
   return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/\.?0+$/, '')
@@ -90,7 +100,11 @@ function formatMoney(value?: number) {
 function buildPriceText(payload: Partial<ServiceForm>) {
   const segments = [
     typeof payload.price === 'number' ? `￥${formatMoney(payload.price)}` : '',
-    typeof payload.cycleDays === 'number' ? `${payload.cycleDays}天` : '',
+    payload.cycleNegotiable
+      ? '周期面议'
+      : typeof payload.cycleDays === 'number'
+        ? `${payload.cycleDays}天`
+        : '',
     payload.supportUrgent
       ? typeof payload.urgentExtraFee === 'number' && payload.urgentExtraFee > 0
         ? `加急 +￥${formatMoney(payload.urgentExtraFee)}`
@@ -118,10 +132,13 @@ function normalizeIncomingForm(value?: Partial<ServiceForm>): ServiceForm {
     typeof value?.price === 'number'
       ? value.price
       : parsePriceFromText(String(value?.priceText || ''))
+  next.cycleNegotiable =
+    Boolean(value?.cycleNegotiable) || parseCycleNegotiableFromText(String(value?.priceText || ''))
   next.cycleDays =
-    typeof value?.cycleDays === 'number'
+    !next.cycleNegotiable && typeof value?.cycleDays === 'number'
       ? value.cycleDays
       : parseCycleDaysFromText(String(value?.priceText || ''))
+  if (next.cycleNegotiable) next.cycleDays = undefined
   next.supportCma = Boolean(value?.supportCma)
   next.supportCnas = Boolean(value?.supportCnas)
   next.supportUrgent = Boolean(value?.supportUrgent)
@@ -141,18 +158,41 @@ watch(
 )
 
 watch(
-  () => [formState.price, formState.cycleDays, formState.supportUrgent, formState.urgentExtraFee],
+  () => [formState.price, formState.cycleDays, formState.cycleNegotiable, formState.supportUrgent, formState.urgentExtraFee],
   () => {
     formState.priceText = buildPriceText(formState)
   },
 )
+
+watch(
+  () => formState.cycleNegotiable,
+  (value) => {
+    if (value) formState.cycleDays = undefined
+  },
+)
+
+onBeforeUnmount(() => {
+  revokeCoverLocalPreviewUrl()
+})
+
+function validateCycleDays(_rule: unknown, value: unknown, callback: (error?: Error) => void) {
+  if (formState.cycleNegotiable) {
+    callback()
+    return
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    callback()
+    return
+  }
+  callback(new Error('请输入检测周期'))
+}
 
 const rules: FormRules<ServiceForm> = {
   serviceName: [{ required: true, message: '请输入服务名称', trigger: 'blur' }],
   categoryCode: [{ required: true, message: '请输入服务分类', trigger: 'blur' }],
   sampleType: [{ required: true, message: '请输入样品类型', trigger: 'blur' }],
   price: [{ required: true, message: '请输入参考价格', trigger: 'change' }],
-  cycleDays: [{ required: true, message: '请输入检测周期', trigger: 'change' }],
+  cycleDays: [{ validator: validateCycleDays, trigger: 'change' }],
 }
 
 const previewStatusLabel = computed(() =>
@@ -168,7 +208,11 @@ const previewPrice = computed(() =>
 )
 
 const previewCycleLabel = computed(() =>
-  typeof formState.cycleDays === 'number' ? `${formState.cycleDays} 天` : '-- 天',
+  formState.cycleNegotiable
+    ? '周期面议'
+    : typeof formState.cycleDays === 'number'
+      ? `${formState.cycleDays} 天`
+      : '-- 天',
 )
 
 const previewHighlights = computed(() =>
@@ -214,7 +258,9 @@ const uploadCover: UploadProps['httpRequest'] = async (options: UploadRequestOpt
   coverUploading.value = true
   try {
     const uploaded = await uploadGeneralFile(options.file as File, 'service')
-    formState.coverUrl = uploaded.url
+    const url = uploaded.url || uploaded.objectName || uploaded.fileKey || ''
+    formState.coverUrl = url
+    setCoverLocalPreviewUrl(url, options.file as File)
     ElMessage.success('封面图已上传')
     options.onSuccess?.(uploaded)
   } catch (error) {
@@ -226,7 +272,31 @@ const uploadCover: UploadProps['httpRequest'] = async (options: UploadRequestOpt
 }
 
 function removeCover() {
+  revokeCoverLocalPreviewUrl()
   formState.coverUrl = ''
+}
+
+function setCoverLocalPreviewUrl(value: string, file: File) {
+  if (!value || !file.type.startsWith('image/')) return
+  revokeCoverLocalPreviewUrl()
+  coverLocalPreview.key = value
+  coverLocalPreview.url = URL.createObjectURL(file)
+}
+
+function revokeCoverLocalPreviewUrl() {
+  if (coverLocalPreview.url) URL.revokeObjectURL(coverLocalPreview.url)
+  coverLocalPreview.key = ''
+  coverLocalPreview.url = ''
+}
+
+function getPreviewFileUrl(value?: string) {
+  const url = String(value || '').trim()
+  if (!url) return ''
+  if (coverLocalPreview.key === url && coverLocalPreview.url) return coverLocalPreview.url
+  if (/^(https?:|blob:|data:)/i.test(url)) return url
+  if (url.startsWith('//')) return `https:${url}`
+  if (url.startsWith('/')) return `${API_BASE_URL}${url}`
+  return `${API_BASE_URL}/${url}`
 }
 
 function buildSubmitPayload(): ServiceForm {
@@ -327,13 +397,22 @@ async function handleSubmit(publishAfterSave: boolean) {
                 />
               </el-form-item>
               <el-form-item label="检测周期（天）" prop="cycleDays">
-                <el-input-number
-                  v-model="formState.cycleDays"
-                  :min="1"
-                  :step="1"
-                  controls-position="right"
-                  style="width: 100%"
-                />
+                <div class="cycle-field">
+                  <el-radio-group v-model="formState.cycleNegotiable" class="cycle-mode-group">
+                    <el-radio-button :value="false">按天</el-radio-button>
+                    <el-radio-button :value="true">面议</el-radio-button>
+                  </el-radio-group>
+                  <div v-if="!formState.cycleNegotiable" class="cycle-days-input">
+                    <el-input-number
+                      v-model="formState.cycleDays"
+                      :min="1"
+                      :step="1"
+                      controls-position="right"
+                    />
+                    <span class="cycle-days-input__unit">天</span>
+                  </div>
+                  <span v-else class="cycle-negotiable-preview">周期面议</span>
+                </div>
               </el-form-item>
               <el-form-item label="排序值">
                 <el-input-number
@@ -370,10 +449,10 @@ async function handleSubmit(publishAfterSave: boolean) {
             <div class="cover-editor">
               <div class="cover-uploader">
                 <div v-if="formState.coverUrl" class="cover-uploader__preview">
-                  <img :src="formState.coverUrl" alt="服务封面" />
+                  <img :src="getPreviewFileUrl(formState.coverUrl)" alt="服务封面" />
                 </div>
                 <div v-else class="cover-uploader__empty">
-                  <el-icon><Picture /></el-icon>
+                  <span class="cover-uploader__plus" aria-hidden="true"></span>
                   <span>上传封面图</span>
                 </div>
 
@@ -430,7 +509,7 @@ async function handleSubmit(publishAfterSave: boolean) {
           <div class="preview-shell">
             <div class="preview-hero">
               <div class="preview-hero__media">
-                <img v-if="formState.coverUrl" :src="formState.coverUrl" alt="服务封面预览" />
+                <img v-if="formState.coverUrl" :src="getPreviewFileUrl(formState.coverUrl)" alt="服务封面预览" />
                 <div v-else class="preview-hero__empty">
                   <el-icon><Picture /></el-icon>
                   <span>暂无服务图片</span>
@@ -438,7 +517,7 @@ async function handleSubmit(publishAfterSave: boolean) {
               </div>
               <!-- <div class="preview-hero__thumbs">
                 <button type="button" class="thumb is-active">
-                  <img v-if="formState.coverUrl" :src="formState.coverUrl" alt="" />
+                  <img v-if="formState.coverUrl" :src="getPreviewFileUrl(formState.coverUrl)" alt="" />
                   <el-icon v-else><Picture /></el-icon>
                 </button>
                 <button type="button" class="thumb">
@@ -566,6 +645,65 @@ async function handleSubmit(publishAfterSave: boolean) {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.cycle-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.cycle-mode-group :deep(.el-radio-button__inner) {
+  height: 32px;
+  padding: 0 12px;
+  line-height: 30px;
+}
+
+.cycle-days-input {
+  display: flex;
+  align-items: stretch;
+  flex: 1;
+  min-width: 0;
+}
+
+.cycle-days-input .el-input-number {
+  flex: 1;
+  min-width: 0;
+}
+
+.cycle-days-input :deep(.el-input__wrapper) {
+  border-radius: 4px 0 0 4px;
+}
+
+.cycle-days-input__unit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  margin-left: -1px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 0 4px 4px 0;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
+.cycle-negotiable-preview {
+  display: inline-flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+  color: var(--el-color-primary);
+  font-size: 13px;
+  font-weight: 600;
+  box-sizing: border-box;
+}
+
 .capability-panel {
   display: grid;
   gap: 14px;
@@ -616,8 +754,15 @@ async function handleSubmit(publishAfterSave: boolean) {
   font-size: 14px;
 }
 
-.cover-uploader__empty .el-icon {
-  font-size: 34px;
+.cover-uploader__plus {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background:
+    linear-gradient(#2f5f9f, #2f5f9f) center / 18px 2px no-repeat,
+    linear-gradient(#2f5f9f, #2f5f9f) center / 2px 18px no-repeat,
+    #edf4ff;
+  box-shadow: inset 0 0 0 1px #c9dbf4;
 }
 
 .cover-uploader__actions {

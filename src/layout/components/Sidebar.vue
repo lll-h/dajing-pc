@@ -31,9 +31,9 @@ function handleSelect(index: string) {
 <template>
   <aside class="sidebar">
     <div class="sidebar-brand">
-      <img class="brand-logo" src="/logo.png" alt="质量创新中心" />
+      <img class="brand-logo" src="/ai-qc-logo.jpg" alt="AI质检猿" />
       <div class="brand-text">
-        <strong>质量创新中心</strong>
+        <strong>AI质检猿</strong>
       </div>
     </div>
 
@@ -80,9 +80,10 @@ function handleSelect(index: string) {
   width: 44px;
   height: 44px;
   flex: 0 0 44px;
-  object-fit: contain;
+  object-fit: cover;
+  object-position: center 14%;
   border-radius: 12px;
-  padding: 6px;
+  padding: 4px;
   background: linear-gradient(180deg, #fff 0%, color-mix(in srgb, white 84%, var(--dj-color-primary) 16%) 100%);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dj-color-primary) 14%, white);
 }

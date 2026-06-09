@@ -2,7 +2,6 @@ import {
   createClientPageResult,
   getRecordValue,
   normalizePageResult,
-  resolveEmptyValue,
   toRecord,
 } from '@/api/helper'
 import type { EnterpriseUpgradeForm, EnterpriseUpgradeSummary } from '@/types/auth'
@@ -15,17 +14,88 @@ import { http } from '@/utils/request'
 import { getCurrentUser as getCurrentAuthUser } from './auth'
 import { uploadLicenseFile } from './file'
 
-const adminApiPrefix = '/api/admin'
+const adminApiPrefix = '/api/admin/admin'
+const enterpriseNameCacheKey = 'dajing:user-enterprise-name-cache'
+
+function compactPayload<T extends Record<string, unknown>>(payload: T) {
+  return Object.fromEntries(
+    Object.entries(payload).filter(([, value]) => value !== undefined && value !== null && value !== ''),
+  ) as Partial<T>
+}
+
+function readEnterpriseNameCache() {
+  if (typeof window === 'undefined') return {}
+
+  try {
+    const raw = window.localStorage.getItem(enterpriseNameCacheKey)
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeEnterpriseNameCache(cache: Record<string, string>) {
+  if (typeof window === 'undefined') return
+
+  try {
+    window.localStorage.setItem(enterpriseNameCacheKey, JSON.stringify(cache))
+  } catch {
+    // localStorage can be unavailable in private or restricted browser contexts.
+  }
+}
+
+function buildEnterpriseNameCacheKeys(source: Record<string, unknown>) {
+  const id = pickText(source, ['id', 'userId', 'accountId'])
+  const username = pickText(source, ['username', 'account', 'loginAccount'])
+  const phone = pickText(source, ['phone', 'mobile', 'contactPhone'])
+
+  return [
+    id ? `id:${id}` : '',
+    username ? `username:${username}` : '',
+    phone ? `phone:${phone}` : '',
+  ].filter(Boolean)
+}
+
+function getCachedEnterpriseName(source: Record<string, unknown>) {
+  const cache = readEnterpriseNameCache()
+  return buildEnterpriseNameCacheKeys(source).map((key) => cache[key]).find(Boolean) || ''
+}
+
+export function rememberUserEnterpriseName(payload: Record<string, unknown>, enterpriseName?: string) {
+  const name = String(enterpriseName || '').trim()
+  if (!name) return
+
+  const keys = buildEnterpriseNameCacheKeys(payload)
+  if (!keys.length) return
+
+  const cache = readEnterpriseNameCache()
+  keys.forEach((key) => {
+    cache[key] = name
+  })
+  writeEnterpriseNameCache(cache)
+}
 
 function normalizeUserStatus(value: unknown) {
-  return Number(value) === 1 ? AccountStatus.Disabled : AccountStatus.Enabled
+  const text = String(value ?? '').trim().toUpperCase()
+  if (['1', 'DISABLED', 'DISABLE', 'OFF', 'FALSE', AccountStatus.Disabled.toUpperCase()].includes(text)) {
+    return AccountStatus.Disabled
+  }
+  return AccountStatus.Enabled
+}
+
+function normalizeAdminUserType(value: unknown) {
+  if (value === UserType.Personal) return 0
+  if (value === UserType.Enterprise) return 3
+
+  const numeric = Number(value)
+  return Number.isFinite(numeric) ? numeric : undefined
 }
 
 function normalizeCertificationStatus(value: unknown): UserItem['certificationStatus'] {
-  const status = Number(value)
-  if (status === 1) return 'approved'
-  if (status === 2) return 'rejected'
-  if (status === 0) return 'reviewing'
+  const text = String(value ?? '').trim().toUpperCase()
+  if (['APPROVED', 'PASS', 'PASSED', 'ENABLE', 'ENABLED', '1'].includes(text)) return 'approved'
+  if (['REJECTED', 'REJECT', 'FAIL', 'FAILED', '2', '3'].includes(text)) return 'rejected'
+  if (['PENDING', 'REVIEWING', 'AUDITING', '0'].includes(text)) return 'reviewing'
   return 'not_started'
 }
 
@@ -36,16 +106,68 @@ function normalizeUserGroup(
   const rawUserType = Number(
     getRecordValue(source, ['userType', 'user_type', 'accountType', 'account_type']) ?? -1,
   )
+  const rawUserTypeText = String(
+    getRecordValue(source, ['userType', 'user_type', 'accountType', 'account_type', 'currentIdentity']) ?? '',
+  ).toUpperCase()
 
-  if (accountType === ACCOUNT_TYPE.operator || rawUserType === 4) {
+  if (accountType === ACCOUNT_TYPE.operator || rawUserType === 4 || rawUserTypeText.includes('OPERATOR')) {
     return 'operator'
   }
 
-  if (accountType === ACCOUNT_TYPE.enterprise || [1, 2, 3].includes(rawUserType)) {
+  if (
+    accountType === ACCOUNT_TYPE.enterprise ||
+    [1, 2, 3].includes(rawUserType) ||
+    ['ENTERPRISE', 'INSTITUTION'].some((type) => rawUserTypeText.includes(type))
+  ) {
     return 'enterprise'
   }
 
   return 'personal'
+}
+
+function toText(value: unknown) {
+  return value === undefined || value === null ? '' : String(value)
+}
+
+function pickText(source: Record<string, unknown>, keys: string[]) {
+  return toText(getRecordValue(source, keys)).trim()
+}
+
+function looksLikeEnterpriseName(value: string) {
+  return /公司|企业|机构|协会|中心|检测|科技|研究院|实验室|分公司|有限公司|集团|质检|计量|标准化/.test(
+    value,
+  )
+}
+
+function inferEnterpriseName(source: Record<string, unknown>) {
+  const explicit = pickText(source, [
+    'enterpriseName',
+    'companyName',
+    'company',
+    'orgName',
+    'organizationName',
+    'institutionName',
+    'enterprise_name',
+    'institution_name',
+  ])
+  if (explicit) return explicit
+
+  const nameCandidates = [
+    pickText(source, ['name']),
+    pickText(source, ['nickname', 'nickName']),
+    pickText(source, ['realName', 'real_name']),
+  ].filter(Boolean)
+
+  return (
+    nameCandidates.find((item) => looksLikeEnterpriseName(item)) ||
+    nameCandidates.find((item) => !/^\d+$/.test(item)) ||
+    ''
+  )
+}
+
+function clearIfEnterpriseName(value: string, enterpriseName: string) {
+  if (!value || !enterpriseName) return value
+  return value === enterpriseName ? '' : value
 }
 
 function isPersonalAccount(item: UserItem) {
@@ -76,6 +198,25 @@ function normalizeUserItem(raw: unknown): UserItem {
         ? (source.roles as string[])
         : []
   const accountGroup = normalizeUserGroup(source, accountType)
+  const rawUsername = pickText(source, ['username', 'account', 'loginAccount'])
+  const rawRealName = pickText(source, ['realName', 'real_name', 'contactName'])
+  const rawNickname = pickText(source, ['nickname', 'nickName'])
+  const rawName = pickText(source, ['name'])
+  const enterpriseName = accountGroup === 'enterprise'
+    ? inferEnterpriseName(source) || getCachedEnterpriseName(source)
+    : ''
+  const username =
+    accountGroup === 'enterprise'
+      ? clearIfEnterpriseName(rawUsername, enterpriseName)
+      : rawUsername
+  const realName =
+    accountGroup === 'enterprise'
+      ? clearIfEnterpriseName(rawRealName, enterpriseName)
+      : rawRealName || rawName
+  const nickname =
+    accountGroup === 'enterprise'
+      ? clearIfEnterpriseName(rawNickname, enterpriseName)
+      : rawNickname
 
   return {
     id: String(getRecordValue(source, ['id', 'userId']) || ''),
@@ -83,15 +224,33 @@ function normalizeUserItem(raw: unknown): UserItem {
     accountGroup,
     accountType,
     currentIdentity: source.currentIdentity as UserItem['currentIdentity'],
-    name: String(getRecordValue(source, ['name', 'nickname', 'username', 'phone']) || ''),
+    enterpriseId: getRecordValue(source, ['enterpriseId', 'certificationId'])
+      ? String(getRecordValue(source, ['enterpriseId', 'certificationId']))
+      : undefined,
+    username,
+    realName,
+    nickname,
+    realNameVerified: Boolean(getRecordValue(source, ['realNameVerified', 'verified', 'certified'])),
+    name:
+      accountGroup === 'enterprise'
+        ? realName || nickname || username || enterpriseName
+        : rawName || realName || nickname || username || pickText(source, ['phone']),
     mobile: String(getRecordValue(source, ['mobile', 'phone']) || ''),
     email: source.email ? String(source.email) : undefined,
-    enterpriseName: source.enterpriseName ? String(source.enterpriseName) : undefined,
+    enterpriseName: enterpriseName || undefined,
     socialCreditCode: getRecordValue(source, ['socialCreditCode', 'unifiedCreditCode'])
       ? String(getRecordValue(source, ['socialCreditCode', 'unifiedCreditCode']))
       : undefined,
     enterpriseCapabilities: enterpriseTags,
-    certificationStatus: normalizeCertificationStatus(source.certStatus),
+    certificationStatus: normalizeCertificationStatus(
+      getRecordValue(source, [
+        'certStatus',
+        'certificationStatus',
+        'realNameStatus',
+        'auditStatus',
+        'status',
+      ]),
+    ),
     sourceLabel: source.sourceLabel ? String(source.sourceLabel) : undefined,
     riskLabel: source.riskLabel ? String(source.riskLabel) : undefined,
     roleNames,
@@ -107,8 +266,9 @@ export function getUserList(params?: UserQuery): Promise<PageResult<UserItem>> {
   const pageSize = Number(params?.pageSize || 10)
 
   return http<unknown>({
-    url: `${adminApiPrefix}/admin/user/list`,
+    url: `${adminApiPrefix}/users`,
     method: 'get',
+    silentError: true,
     params: {
       keyword: params?.keyword || undefined,
       status:
@@ -117,7 +277,15 @@ export function getUserList(params?: UserQuery): Promise<PageResult<UserItem>> {
           : params?.accountStatus === AccountStatus.Disabled
             ? 1
             : undefined,
+      userType:
+        params?.userType === UserType.Personal
+          ? 0
+          : params?.userType === UserType.Enterprise
+            ? 3
+            : undefined,
+      pageNum: shouldUseClientFilter ? 1 : pageNum,
       page: shouldUseClientFilter ? 1 : pageNum,
+      pageSize: shouldUseClientFilter ? Math.max(pageSize * 10, 200) : pageSize,
       size: shouldUseClientFilter ? Math.max(pageSize * 10, 200) : pageSize,
     },
   }).then((res) => {
@@ -136,20 +304,14 @@ export function getUserList(params?: UserQuery): Promise<PageResult<UserItem>> {
 
 export function getUserDetail(id: string): Promise<UserDetail> {
   return http<unknown>({
-    url: `${adminApiPrefix}/admin/user/${id}`,
+    url: `${adminApiPrefix}/users/${id}`,
     method: 'get',
-  })
-    .then((res) => ({
-      ...normalizeUserItem(res),
-      id,
-      remark: String(toRecord(res).remark || ''),
-    }))
-    .catch(() =>
-      resolveEmptyValue<UserDetail>({
-        ...normalizeUserItem({ id }),
-        remark: '',
-      }),
-    )
+    silentError: true,
+  }).then((res) => ({
+    ...normalizeUserItem(res),
+    id,
+    remark: String(toRecord(res).remark || ''),
+  }))
 }
 
 export function toggleUserStatus(id: string, currentStatus?: string): Promise<boolean> {
@@ -157,17 +319,59 @@ export function toggleUserStatus(id: string, currentStatus?: string): Promise<bo
     currentStatus === AccountStatus.Enabled ? 'disable' : 'enable'
 
   return http<boolean>({
-    url: `${adminApiPrefix}/admin/user/${id}/${action}`,
+    url: `${adminApiPrefix}/users/${id}/${action}`,
     method: 'put',
+    silentError: true,
   }).then(() => true)
 }
 
-export function updateUser(_payload: Partial<UserDetail> & { id: string }): Promise<boolean> {
-  return resolveEmptyValue(false)
+export function createUser(payload: Partial<UserDetail> & {
+  password?: string
+  username?: string
+}): Promise<UserDetail> {
+  return http<unknown>({
+    url: `${adminApiPrefix}/users`,
+    method: 'post',
+    data: buildUserPayload(payload),
+    silentError: true,
+  }).then((res) => normalizeUserItem(res))
 }
 
-export function deleteUser(_id: string): Promise<boolean> {
-  return resolveEmptyValue(false)
+export function updateUser(payload: Partial<UserDetail> & { id: string }): Promise<boolean> {
+  return http<boolean>({
+    url: `${adminApiPrefix}/users/${payload.id}`,
+    method: 'put',
+    data: buildUserPayload(payload),
+    silentError: true,
+  }).then(() => true)
+}
+
+export function deleteUser(id: string): Promise<boolean> {
+  return http<boolean>({
+    url: `${adminApiPrefix}/users/${id}`,
+    method: 'delete',
+    silentError: true,
+  }).then(() => true)
+}
+
+function buildUserPayload(payload: Partial<UserDetail> & {
+  password?: string
+  username?: string
+}) {
+  const source = payload as Partial<UserDetail> & {
+    avatar?: string
+    phone?: string
+    mobile?: string
+  }
+
+  return compactPayload({
+    phone: source.phone || source.mobile || payload.contactPhone,
+    nickname: payload.nickname || payload.name || payload.realName || payload.username,
+    userType: normalizeAdminUserType(payload.userType),
+    email: payload.email,
+    username: payload.username,
+    avatar: source.avatar,
+  })
 }
 
 export function getEnterpriseUpgradeSummary(): Promise<EnterpriseUpgradeSummary> {
@@ -180,7 +384,7 @@ export function getEnterpriseUpgradeSummary(): Promise<EnterpriseUpgradeSummary>
           canUpgrade: false,
           hasPendingApplication: false,
           currentStatus: 'approved',
-          remark: '平台运营方账号无需发起企业升级申请。',
+          remark: '平台运营账号无需发起企业升级申请。',
         } satisfies EnterpriseUpgradeSummary
       }
 
@@ -252,8 +456,15 @@ async function ensureEnterpriseLicenseObjectName(
   return String(item.url || '')
 }
 
+function ensureEnterpriseLicenseObjectNames(items: EnterpriseUpgradeForm['businessLicense']) {
+  return Promise.all((items || []).map((item) => ensureEnterpriseLicenseObjectName(item))).then((urls) =>
+    urls.filter(Boolean),
+  )
+}
+
 export async function submitEnterpriseUpgrade(payload: EnterpriseUpgradeForm): Promise<boolean> {
-  const businessLicense = await ensureEnterpriseLicenseObjectName(payload.businessLicense[0])
+  const businessLicenses = await ensureEnterpriseLicenseObjectNames(payload.businessLicense)
+  const businessLicense = businessLicenses[0] || ''
   const enterpriseType = payload.enterpriseTags.includes('provider') ? 2 : 1
 
   return http<boolean>({
@@ -263,6 +474,8 @@ export async function submitEnterpriseUpgrade(payload: EnterpriseUpgradeForm): P
       enterpriseName: payload.enterpriseName,
       unifiedCreditCode: payload.unifiedSocialCode || undefined,
       businessLicense,
+      businessLicenses,
+      businessLicenseUrls: businessLicenses,
       legalPerson: payload.contactName,
       contactName: payload.contactName,
       contactPhone: payload.contactMobile,

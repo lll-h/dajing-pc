@@ -8,7 +8,7 @@
 - 用户、需求、咨询、订单、报告、评价、消息管理
 - 企业侧工作台、订单、报告、服务管理
 - 社区、商城、物流、工作流、统计等二期扩展位
-- mock / real API 切换
+- 真实 API 对接与统一请求封装
 - 角色、菜单、按钮、数据范围隔离
 
 ## 技术栈
@@ -45,47 +45,19 @@
 - 访问 `http://localhost:5174/` 会先进入登录页
 - 登录成功后，再根据当前角色进入对应工作台
 
-## 演示账号
+## 接口状态
 
-当前默认接入 mock 数据，登录页可直接选择演示账号，也可手动输入以下账号，密码统一为 `123456`：
+当前运行时代码已接入真实接口，不再保留本地 mock 数据目录或 mock 开关。
 
-- `admin`：平台管理员
-- `auditor`：审核员
-- `demander`：企业需求方
-- `service`：基础服务方
-- `lab`：检测机构方
-- `government`：政府查看方预留账号
-
-## Mock 与真实接口切换
-
-项目内所有页面统一从 `src/api/modules/*` 发起请求，不直接依赖页面内 mock。
-
-mock 开关位于：
-
-- [src/api/helper.ts](./src/api/helper.ts)
-
-当前逻辑：
-
-- `VITE_USE_MOCK !== 'false'` 时，默认使用 mock
-- 只有明确设置 `VITE_USE_MOCK=false` 时，才切换到真实接口
-
-可在本地 `.env.development` 中配置：
-
-```bash
-VITE_USE_MOCK=true
-```
-
-或：
-
-```bash
-VITE_USE_MOCK=false
-```
+- 默认接口域名：`https://qip.hauchet.cn`
+- 项目内页面统一从 `src/api/modules/*` 发起请求
+- 没有后端返回数据时，页面展示空态或 0，不再生成演示数据
 
 ## 目录结构
 
 ```text
 src
-├─ api                    # API 模块层，统一封装 mock / real 切换
+├─ api                    # API 模块层，统一封装真实接口请求
 ├─ components             # 基础通用组件
 ├─ components-business    # 业务通用组件，如搜索表单、状态标签、详情区块
 ├─ constants              # 业务字典、常量
@@ -93,7 +65,6 @@ src
 ├─ enum                   # 统一枚举
 ├─ hooks                  # 组合式 hooks
 ├─ layout                 # 后台布局壳
-├─ mock                   # mock 数据与 mock 模块
 ├─ router                 # 常量路由、动态路由、守卫
 ├─ store                  # Pinia 状态管理
 ├─ styles                 # 全局样式
@@ -189,7 +160,7 @@ pnpm run build
 - 路由权限：按角色动态注入路由
 - 菜单权限：菜单随可访问路由自动过滤
 - 按钮权限：统一使用 `PermissionButton` 或权限指令
-- 数据权限：按 `enterpriseId / dataScopes` 约束 mock 与接口层
+- 数据权限：按 `enterpriseId / dataScopes` 约束接口层
 
 ## 开发约定
 
@@ -198,7 +169,7 @@ pnpm run build
 - 权限操作统一使用 `PermissionButton`
 - 详情区域统一使用 `DetailSection`
 - 操作记录统一使用 `OperationTimeline`
-- 新业务优先写入 `api/modules`、`types`、`enum`、`mock/modules`
+- 新业务优先写入 `api/modules`、`types`、`enum`
 
 ## 文档
 

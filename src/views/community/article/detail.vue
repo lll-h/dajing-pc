@@ -45,11 +45,11 @@ function openRelated(id: string) {
 }
 
 function handleCollect() {
-  ElMessage.success('已加入收藏示例')
+  ElMessage.success('已加入收藏')
 }
 
 function handleShare() {
-  ElMessage.success('已生成分享示例')
+  ElMessage.success('已生成分享')
 }
 
 onMounted(() => {

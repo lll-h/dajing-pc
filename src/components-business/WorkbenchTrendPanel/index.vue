@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { graphic, init } from '@/utils/echarts'
 import type { ECharts, EChartsCoreOption } from '@/utils/echarts'
+import type * as EChartsModule from '@/utils/echarts'
 
 interface TrendSeriesItem {
   label: string
@@ -36,6 +36,7 @@ const props = withDefaults(
 const chartEl = ref<HTMLDivElement>()
 let chart: ECharts | null = null
 let resizeObserver: ResizeObserver | null = null
+let echartsModule: typeof EChartsModule | null = null
 
 const xAxisData = computed(() => {
   if (props.xAxis.length) return props.xAxis
@@ -43,14 +44,22 @@ const xAxisData = computed(() => {
   return Array.from({ length: maxLength }, (_, index) => `${index + 1}`)
 })
 
-function getAreaColor(color: string) {
-  return new graphic.LinearGradient(0, 0, 0, 1, [
+async function loadECharts() {
+  if (!echartsModule) {
+    echartsModule = await import('@/utils/echarts')
+  }
+
+  return echartsModule
+}
+
+function getAreaColor(echarts: typeof EChartsModule, color: string) {
+  return new echarts.graphic.LinearGradient(0, 0, 0, 1, [
     { offset: 0, color: `${color}55` },
     { offset: 1, color: `${color}05` },
   ])
 }
 
-function createOption(): EChartsCoreOption {
+function createOption(echarts: typeof EChartsModule): EChartsCoreOption {
   return {
     animationDuration: 500,
     tooltip: {
@@ -83,7 +92,8 @@ function createOption(): EChartsCoreOption {
       left: 0,
       right: 0,
       bottom: 6,
-      containLabel: true,
+      outerBoundsMode: 'same',
+      outerBoundsContain: 'axisLabel',
     },
     xAxis: {
       type: 'category',
@@ -137,20 +147,21 @@ function createOption(): EChartsCoreOption {
         borderWidth: 2,
       },
       areaStyle: {
-        color: getAreaColor(item.color),
+        color: getAreaColor(echarts, item.color),
       },
     })),
   }
 }
 
-function renderChart() {
+async function renderChart() {
   if (!chartEl.value) return
+  const echarts = await loadECharts()
 
   if (!chart) {
-    chart = init(chartEl.value)
+    chart = echarts.init(chartEl.value)
   }
 
-  chart.setOption(createOption(), true)
+  chart.setOption(createOption(echarts), true)
   chart.resize()
 }
 
@@ -160,7 +171,7 @@ function handleResize() {
 
 onMounted(async () => {
   await nextTick()
-  renderChart()
+  await renderChart()
   window.addEventListener('resize', handleResize)
 
   if (typeof ResizeObserver !== 'undefined' && chartEl.value) {
@@ -175,7 +186,7 @@ watch(
   () => [props.series, props.xAxis],
   async () => {
     await nextTick()
-    renderChart()
+    await renderChart()
   },
   { deep: true },
 )

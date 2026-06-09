@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { Lock, Phone, User } from '@element-plus/icons-vue'
+import { Key, Lock, User } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { loginByMobile, loginByPassword, sendAuthCode } from '@/api/modules/auth'
-import AuthSplitLayout from '@/components-business/AuthSplitLayout/index.vue'
 import { LOGIN_TYPE_ENUM, MOBILE_PATTERN } from '@/enum/auth'
 import { ACCOUNT_TYPE } from '@/enum/role'
 import { useMessageStore } from '@/store/modules/message'
@@ -13,55 +12,47 @@ import { usePermissionStore } from '@/store/modules/permission'
 import { useUserStore } from '@/store/modules/user'
 import type { LoginType, PasswordLoginForm, SmsLoginForm } from '@/types/auth'
 
-type LoginRole = 'personal' | 'enterprise'
-
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
 const permissionStore = usePermissionStore()
 const messageStore = useMessageStore()
 
-const roleTabs = [
-  { value: 'personal', label: '个人登录' },
-  { value: 'enterprise', label: '企业登录' },
-] as const
-
-const methodTabs = [
-  { value: LOGIN_TYPE_ENUM.password, label: '账号密码登录' },
-  { value: LOGIN_TYPE_ENUM.mobile, label: '手机验证码登录' },
-] as const
-
-const activeRole = ref<LoginRole>(route.query.subject === 'enterprise' ? 'enterprise' : 'personal')
 const activeMethod = ref<LoginType>(LOGIN_TYPE_ENUM.password)
 const loading = ref(false)
 const smsLoading = ref(false)
 const countdown = ref(0)
 let timer: number | null = null
 
-const personalPasswordForm = reactive<PasswordLoginForm>({
+const passwordForm = reactive<PasswordLoginForm>({
   account: '',
   password: '',
 })
 
-const personalSmsForm = reactive<SmsLoginForm>({
+const smsForm = reactive<SmsLoginForm>({
   mobile: '',
   smsCode: '',
 })
 
-const enterprisePasswordForm = reactive<PasswordLoginForm>({
-  account: '',
-  password: '',
-})
+const captcha = ref('')
+const captchaChars = ref(createCaptchaChars())
+const captchaCode = computed(() => captchaChars.value.map((item) => item.value).join(''))
 
-const enterpriseSmsForm = reactive<SmsLoginForm>({
-  mobile: '',
-  smsCode: '',
-})
+function createCaptchaChars() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const colors = ['#1f73ff', '#0f766e', '#9333ea', '#dc2626', '#ca8a04']
 
-function switchRole(role: LoginRole) {
-  activeRole.value = role
-  activeMethod.value = LOGIN_TYPE_ENUM.password
-  resetCountdown()
+  return Array.from({ length: 4 }, () => ({
+    value: chars[Math.floor(Math.random() * chars.length)],
+    color: colors[Math.floor(Math.random() * colors.length)],
+    rotate: `${Math.floor(Math.random() * 25) - 12}deg`,
+    offset: `${Math.floor(Math.random() * 5) - 2}px`,
+  }))
+}
+
+function refreshCaptcha() {
+  captchaChars.value = createCaptchaChars()
+  captcha.value = ''
 }
 
 function resetCountdown() {
@@ -83,13 +74,8 @@ function startCountdown() {
   }, 1000)
 }
 
-function getSmsTarget() {
-  return activeRole.value === 'personal' ? personalSmsForm.mobile : enterpriseSmsForm.mobile
-}
-
 async function handleSendCode() {
-  const target = getSmsTarget()
-  if (!MOBILE_PATTERN.test(target)) {
+  if (!MOBILE_PATTERN.test(smsForm.mobile)) {
     ElMessage.warning('请输入正确的手机号')
     return
   }
@@ -98,7 +84,7 @@ async function handleSendCode() {
   try {
     await sendAuthCode({
       channel: 'mobile',
-      target,
+      target: smsForm.mobile,
       scene: 'login_mobile',
     })
     ElMessage.success('验证码已发送，请注意查收')
@@ -118,7 +104,7 @@ async function enterSystem(redirect?: string) {
   try {
     await messageStore.refreshStats()
   } catch {
-    // Ignore non-critical message stats failure during login.
+    // Message stats are not required to complete login.
   }
 
   const fallbackTarget = userStore.landingPath
@@ -129,83 +115,34 @@ async function enterSystem(redirect?: string) {
   await router.replace(finalTarget)
 }
 
-function getRoleMismatchMessage(accountType?: string | null) {
-  if (accountType === ACCOUNT_TYPE.operator) {
-    return '运营方账号请前往独立的运营方登录页登录'
-  }
-
-  if (activeRole.value === 'personal' && accountType !== ACCOUNT_TYPE.personal) {
-    return '当前账号不是个人账号，请切换到正确入口登录'
-  }
-
-  if (activeRole.value === 'enterprise' && accountType !== ACCOUNT_TYPE.enterprise) {
-    return '当前账号不是企业/机构账号，请切换到正确入口登录'
-  }
-
-  return ''
-}
-
 function resetUnauthorizedSession() {
   userStore.resetUser()
   permissionStore.resetRoutes(router)
   messageStore.resetStats()
 }
 
+function getRoleMismatchMessage(accountType?: string | null) {
+  if (accountType === ACCOUNT_TYPE.operator) {
+    return '运营方账号请前往独立的运营后台登录页'
+  }
+
+  if (accountType !== ACCOUNT_TYPE.enterprise && route.query.subject === 'enterprise') {
+    return '当前账号不是企业/机构账号，请切换到正确入口登录'
+  }
+
+  return ''
+}
+
 async function handleLogin() {
   loading.value = true
   try {
     const redirect = route.query.redirect ? String(route.query.redirect) : undefined
-    let response
+    const response =
+      activeMethod.value === LOGIN_TYPE_ENUM.password
+        ? await submitPasswordLogin()
+        : await submitSmsLogin()
 
-    if (activeRole.value === 'personal') {
-      if (activeMethod.value === LOGIN_TYPE_ENUM.password) {
-        if (!personalPasswordForm.account || !personalPasswordForm.password) {
-          ElMessage.warning('请填写用户名/手机号和密码')
-          return
-        }
-
-        response = await loginByPassword(personalPasswordForm)
-      } else {
-        if (!personalSmsForm.mobile || !personalSmsForm.smsCode) {
-          ElMessage.warning('请填写手机号和验证码')
-          return
-        }
-
-        if (!MOBILE_PATTERN.test(personalSmsForm.mobile)) {
-          ElMessage.warning('请输入正确的手机号')
-          return
-        }
-
-        response = await loginByMobile({
-          mobile: personalSmsForm.mobile,
-          code: personalSmsForm.smsCode,
-        })
-      }
-    } else {
-      if (activeMethod.value === LOGIN_TYPE_ENUM.password) {
-        if (!enterprisePasswordForm.account || !enterprisePasswordForm.password) {
-          ElMessage.warning('请填写用户名/手机号/统一社会信用代码和密码')
-          return
-        }
-
-        response = await loginByPassword(enterprisePasswordForm)
-      } else {
-        if (!enterpriseSmsForm.mobile || !enterpriseSmsForm.smsCode) {
-          ElMessage.warning('请填写手机号和验证码')
-          return
-        }
-
-        if (!MOBILE_PATTERN.test(enterpriseSmsForm.mobile)) {
-          ElMessage.warning('请输入正确的手机号')
-          return
-        }
-
-        response = await loginByMobile({
-          mobile: enterpriseSmsForm.mobile,
-          code: enterpriseSmsForm.smsCode,
-        })
-      }
-    }
+    if (!response) return
 
     userStore.applyLoginResult(response)
 
@@ -230,13 +167,44 @@ async function handleLogin() {
 
     permissionStore.resetRoutes(router)
     await enterSystem(redirect)
-
-    ElMessage.success(activeRole.value === 'enterprise' ? '已进入企业/机构后台' : '已进入个人后台')
+    ElMessage.success('已进入企业后台')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '登录失败，请稍后重试')
   } finally {
     loading.value = false
   }
+}
+
+function submitPasswordLogin() {
+  if (!passwordForm.account || !passwordForm.password) {
+    ElMessage.warning('请填写用户名和密码')
+    return null
+  }
+
+  if (captcha.value.trim().toUpperCase() !== captchaCode.value) {
+    ElMessage.warning('请输入正确的验证码')
+    refreshCaptcha()
+    return null
+  }
+
+  return loginByPassword(passwordForm)
+}
+
+function submitSmsLogin() {
+  if (!smsForm.mobile || !smsForm.smsCode) {
+    ElMessage.warning('请填写手机号和验证码')
+    return null
+  }
+
+  if (!MOBILE_PATTERN.test(smsForm.mobile)) {
+    ElMessage.warning('请输入正确的手机号')
+    return null
+  }
+
+  return loginByMobile({
+    mobile: smsForm.mobile,
+    code: smsForm.smsCode,
+  })
 }
 
 onBeforeUnmount(() => {
@@ -245,363 +213,303 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AuthSplitLayout title="质量创新中心平台" :single-column="true">
-    <div class="login-brand-head">
-      <div class="login-brand-mark">
-        <img
-          src="/logo.png"
-          alt="质量创新中心平台"
-          class="login-brand-mark__image"
-          width="88"
-          height="88"
-        />
-      </div>
-      <div class="login-brand-copy">
-        <h2>质量创新中心平台</h2>
-      </div>
-    </div>
+  <main class="login-page">
+    <section class="login-card" aria-label="企业后台登录">
+      <header class="login-header">
+        <img class="login-logo" src="/ai-qc-logo.jpg" alt="AI质检猿" />
+        <h1>AI质检猿-质量基础创新平台-管理后台</h1>
+      </header>
 
-    <div class="role-tabs">
-      <button
-        v-for="item in roleTabs"
-        :key="item.value"
-        type="button"
-        class="role-pill"
-        :class="{ active: activeRole === item.value }"
-        @click="switchRole(item.value)"
-      >
-        {{ item.label }}
-      </button>
-    </div>
-
-    <section class="login-panel">
       <div class="method-tabs">
         <button
-          v-for="item in methodTabs"
-          :key="item.value"
           type="button"
-          class="method-pill"
-          :class="{ active: activeMethod === item.value }"
-          @click="activeMethod = item.value"
+          :class="{ active: activeMethod === LOGIN_TYPE_ENUM.password }"
+          @click="activeMethod = LOGIN_TYPE_ENUM.password"
         >
-          {{ item.label }}
+          密码登录
+        </button>
+        <button
+          type="button"
+          :class="{ active: activeMethod === LOGIN_TYPE_ENUM.mobile }"
+          @click="activeMethod = LOGIN_TYPE_ENUM.mobile"
+        >
+          手机登录
         </button>
       </div>
 
-      <el-form label-position="top" class="login-form" @submit.prevent="handleLogin">
-        <template v-if="activeRole === 'personal' && activeMethod === LOGIN_TYPE_ENUM.password">
-          <el-form-item label="用户名/手机号">
-            <el-input
-              v-model="personalPasswordForm.account"
-              placeholder="请输入用户名或手机号"
-              :prefix-icon="User"
-              size="large"
-            />
-          </el-form-item>
+      <form class="login-form" @submit.prevent="handleLogin">
+        <template v-if="activeMethod === LOGIN_TYPE_ENUM.password">
+          <label class="field-row">
+            <el-icon class="field-icon"><User /></el-icon>
+            <input v-model="passwordForm.account" autocomplete="username" placeholder="用户名" />
+          </label>
 
-          <el-form-item label="密码">
-            <el-input
-              v-model="personalPasswordForm.password"
+          <label class="field-row">
+            <el-icon class="field-icon"><Lock /></el-icon>
+            <input
+              v-model="passwordForm.password"
+              autocomplete="current-password"
+              placeholder="密码"
               type="password"
-              show-password
-              placeholder="请输入密码"
-              :prefix-icon="Lock"
-              size="large"
             />
-          </el-form-item>
-        </template>
+          </label>
 
-        <template v-else-if="activeRole === 'personal' && activeMethod === LOGIN_TYPE_ENUM.mobile">
-          <el-form-item label="手机号">
-            <el-input
-              v-model="personalSmsForm.mobile"
-              placeholder="请输入手机号"
-              :prefix-icon="Phone"
-              size="large"
-            />
-          </el-form-item>
-
-          <el-form-item label="验证码">
-            <div class="sms-row">
-              <el-input
-                v-model="personalSmsForm.smsCode"
-                placeholder="请输入验证码"
-                size="large"
-              />
-              <el-button
-                class="sms-row__button"
-                :loading="smsLoading"
-                :disabled="countdown > 0"
-                @click="handleSendCode"
+          <div class="captcha-row">
+            <label class="field-row">
+              <el-icon class="field-icon"><Key /></el-icon>
+              <input v-model="captcha" autocomplete="off" placeholder="验证码" />
+            </label>
+            <button class="captcha-box" type="button" title="点击刷新验证码" @click="refreshCaptcha">
+              <span
+                v-for="(item, index) in captchaChars"
+                :key="`${item.value}-${index}`"
+                :style="{ color: item.color, transform: `translateY(${item.offset}) rotate(${item.rotate})` }"
               >
-                {{ countdown > 0 ? `${countdown}s` : '获取验证码' }}
-              </el-button>
-            </div>
-          </el-form-item>
-        </template>
-
-        <template v-else-if="activeRole === 'enterprise' && activeMethod === LOGIN_TYPE_ENUM.password">
-          <el-form-item label="用户名/手机号/统一社会信用代码">
-            <el-input
-              v-model="enterprisePasswordForm.account"
-              placeholder="请输入用户名、手机号或统一社会信用代码"
-              :prefix-icon="User"
-              size="large"
-            />
-          </el-form-item>
-
-          <el-form-item label="密码">
-            <el-input
-              v-model="enterprisePasswordForm.password"
-              type="password"
-              show-password
-              placeholder="请输入密码"
-              :prefix-icon="Lock"
-              size="large"
-            />
-          </el-form-item>
+                {{ item.value }}
+              </span>
+            </button>
+          </div>
         </template>
 
         <template v-else>
-          <el-form-item label="手机号">
-            <el-input
-              v-model="enterpriseSmsForm.mobile"
-              placeholder="请输入手机号"
-              :prefix-icon="Phone"
-              size="large"
-            />
-          </el-form-item>
+          <label class="field-row">
+            <el-icon class="field-icon"><User /></el-icon>
+            <input v-model="smsForm.mobile" autocomplete="tel" placeholder="手机号" />
+          </label>
 
-          <el-form-item label="验证码">
-            <div class="sms-row">
-              <el-input
-                v-model="enterpriseSmsForm.smsCode"
-                placeholder="请输入验证码"
-                size="large"
-              />
-              <el-button
-                class="sms-row__button"
-                :loading="smsLoading"
-                :disabled="countdown > 0"
-                @click="handleSendCode"
-              >
-                {{ countdown > 0 ? `${countdown}s` : '获取验证码' }}
-              </el-button>
-            </div>
-          </el-form-item>
+          <div class="captcha-row">
+            <label class="field-row">
+              <el-icon class="field-icon"><Key /></el-icon>
+              <input v-model="smsForm.smsCode" autocomplete="one-time-code" placeholder="验证码" />
+            </label>
+            <button
+              class="sms-button"
+              type="button"
+              :disabled="smsLoading || countdown > 0"
+              @click="handleSendCode"
+            >
+              {{ countdown > 0 ? `${countdown}s` : '发送验证码' }}
+            </button>
+          </div>
         </template>
 
-        <el-button
-          class="submit-button"
-          type="primary"
-          size="large"
-          :loading="loading"
-          @click="handleLogin"
-        >
-          登录系统
-        </el-button>
-      </el-form>
+        <button class="submit-button" type="submit" :disabled="loading">
+          {{ loading ? '登录中...' : '登录' }}
+        </button>
+      </form>
     </section>
 
-    <div class="entry-links">
-      <template v-if="activeRole === 'personal'">
-        <el-link type="primary" underline="never" @click="router.push('/register/personal')">
-          个人注册
-        </el-link>
-        <el-link type="primary" underline="never" @click="router.push('/forgot-password')">
-          忘记密码
-        </el-link>
-      </template>
-      <template v-else>
-        <el-link type="primary" underline="never" @click="router.push('/register/enterprise')">
-          企业注册
-        </el-link>
-        <el-link type="primary" underline="never" @click="router.push('/forgot-password')">
-          忘记密码
-        </el-link>
-      </template>
-    </div>
-  </AuthSplitLayout>
+    <footer class="login-footer">
+      <p>主办单位：株洲市市场监督管理局&nbsp;&nbsp;|&nbsp;&nbsp;运营单位：湖南众人科技有限公司&nbsp;&nbsp;|&nbsp;&nbsp;技术支持：xxx</p>
+      <p>ICP备案编号：xxxx</p>
+    </footer>
+  </main>
 </template>
 
 <style scoped lang="scss">
-.login-brand-head {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  width: fit-content;
-  margin: 0 auto 26px;
-}
-
-.login-brand-mark {
-  width: 120px;
-  height: 86px;
+.login-page {
+  position: relative;
+  min-height: 100vh;
   display: grid;
   place-items: center;
-  flex-shrink: 0;
+  overflow: hidden;
+  background: #f3f7fd;
+  color: #111827;
+  font-family:
+    "Microsoft YaHei",
+    "PingFang SC",
+    Arial,
+    sans-serif;
 }
 
-.login-brand-mark__image {
-  display: block;
-  width: 88px !important;
-  height: 88px !important;
-  max-width: 88px !important;
-  max-height: 88px !important;
-  object-fit: contain;
+.login-card {
+  box-sizing: border-box;
+  width: 520px;
+  height: 360px;
+  padding: 44px 54px 40px;
+  margin-top: -22px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 0 0 8px rgb(47 115 255 / 8%);
 }
 
-.login-brand-copy {
+.login-header {
   display: flex;
   align-items: center;
-  justify-content: center;
-  min-width: 0;
-  text-align: center;
+  gap: 16px;
+  margin-bottom: 22px;
 }
 
-.login-brand-copy h2 {
+.login-logo {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  object-position: center 14%;
+  border-radius: 50%;
+}
+
+.login-header h1 {
   margin: 0;
-  font-size: 28px;
-  line-height: 1.18;
-  color: #18243d;
-}
-
-.role-tabs {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 18px;
-  padding: 6px;
-  border-radius: 18px;
-  background: linear-gradient(180deg, rgb(245 249 255 / 96%) 0%, rgb(236 244 255 / 92%) 100%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 78%);
-}
-
-.role-pill,
-.method-pill {
-  min-height: 50px;
-  padding: 0 14px;
-  border: 1px solid rgb(15 23 42 / 8%);
-  border-radius: 16px;
-  background: linear-gradient(180deg, #fff 0%, #f8fbff 100%);
-  color: var(--dj-color-text-secondary);
-  cursor: pointer;
-  transition:
-    border-color 0.2s ease,
-    box-shadow 0.2s ease,
-    transform 0.2s ease;
-}
-
-.role-pill.active,
-.method-pill.active {
-  border-color: rgb(31 94 255 / 20%);
-  color: var(--dj-color-text-primary);
-  box-shadow: 0 12px 24px rgb(31 94 255 / 10%);
-  transform: translateY(-1px);
-}
-
-.login-panel {
-  padding: 24px 18px 12px;
-  border: 1px solid rgb(15 23 42 / 7%);
-  border-radius: 20px;
-  background: linear-gradient(180deg, #fff 0%, #fbfdff 100%);
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 700;
+  color: #111;
+  white-space: nowrap;
 }
 
 .method-tabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 22px;
+  grid-template-columns: repeat(2, 1fr);
+  width: 260px;
+  margin: 0 auto 22px;
+  gap: 56px;
 }
 
-.method-pill {
-  min-height: 44px;
-  border-radius: 14px;
-  font-size: 14px;
+.method-tabs button {
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: transparent;
+  color: #111;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 30px;
+}
+
+.method-tabs button.active {
+  color: #1d72ff;
+  border-bottom-color: #1d72ff;
 }
 
 .login-form {
   display: grid;
-  gap: 4px;
+  min-height: 136px;
+  align-content: start;
+  gap: 14px;
 }
 
-.sms-row {
+.field-row {
   display: grid;
-  width: 100%;
-  grid-template-columns: minmax(0, 1fr) 120px;
-  gap: 12px;
-  align-items: stretch;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
 }
 
-.sms-row :deep(.el-input) {
-  width: 100%;
+.field-icon {
+  justify-self: start;
+  color: #8d969f;
+  font-size: 20px;
 }
 
-.sms-row__button {
-  width: 120px;
-  height: 40px;
-  border-radius: 12px;
-  justify-self: end;
+.field-row input {
+  width: 100%;
+  height: 32px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0 13px;
+  border: 1px solid #c8d0da;
+  border-radius: 2px;
+  outline: none;
+  color: #111;
+  font-size: 15px;
+}
+
+.field-row input:focus {
+  border-color: #2b74ff;
+}
+
+.captcha-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 116px;
+  gap: 13px;
+  align-items: center;
+}
+
+.captcha-box {
+  height: 32px;
+  border: 1px solid #c8d0da;
+  border-radius: 2px;
+  background:
+    linear-gradient(15deg, transparent 48%, rgb(31 115 255 / 18%) 49%, rgb(31 115 255 / 18%) 51%, transparent 52%),
+    linear-gradient(-12deg, transparent 48%, rgb(17 24 39 / 12%) 49%, rgb(17 24 39 / 12%) 51%, transparent 52%),
+    #f9fbff;
+  color: #1f73ff;
+  cursor: pointer;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 4px;
+  overflow: hidden;
+}
+
+.captcha-box span {
+  display: inline-block;
+}
+
+.sms-button {
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid #1f73ff;
+  border-radius: 2px;
+  background: #fff;
+  color: #1f73ff;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.sms-button:disabled {
+  cursor: default;
+  opacity: 0.7;
 }
 
 .submit-button {
-  width: 100%;
-  height: 50px;
-  margin-top: 6px;
+  width: calc(100% - 30px);
+  height: 32px;
+  margin-left: 30px;
   border: 0;
-  border-radius: 14px;
-  background: linear-gradient(135deg, #2f7cf6 0%, #4ea0ff 100%);
-  box-shadow: 0 16px 32px rgb(47 124 246 / 22%);
+  border-radius: 2px;
+  background: #1f73ff;
+  color: #fff;
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 32px;
 }
 
-.entry-links {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-  margin-top: 18px;
-  font-size: 14px;
+.submit-button:disabled {
+  cursor: default;
+  opacity: 0.76;
 }
 
-.entry-links :deep(.el-link) {
-  font-size: 14px;
-  font-weight: 500;
+.login-footer {
+  position: fixed;
+  left: 50%;
+  bottom: 49px;
+  transform: translateX(-50%);
+  width: min(520px, calc(100vw - 32px));
+  color: #111;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.7;
 }
 
-@media (max-width: 768px) {
-  .login-brand-copy h2 {
-    font-size: 24px;
+.login-footer p {
+  margin: 0;
+}
+
+@media (max-width: 520px) {
+  .login-card {
+    width: min(520px, calc(100vw - 56px));
+    height: 360px;
+    padding-inline: 24px;
   }
 
-  .login-panel {
-    padding: 16px 14px 10px;
-    border-radius: 18px;
-  }
-
-  .role-tabs,
-  .method-tabs {
-    gap: 8px;
-  }
-
-  .role-pill,
-  .method-pill {
-    min-height: 46px;
-    padding: 0 10px;
-    border-radius: 14px;
-    font-size: 14px;
-  }
-
-  .role-tabs {
-    margin-bottom: 16px;
-    padding: 5px;
-  }
-
-  .method-pill {
-    min-height: 42px;
-  }
-
-  .sms-row {
-    grid-template-columns: 1fr;
+  .login-header h1 {
+    white-space: normal;
   }
 }
 </style>

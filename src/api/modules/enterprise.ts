@@ -1,4 +1,4 @@
-import { createClientPageResult, isUseOpenApi, normalizePageResult, toRecord } from '@/api/helper'
+import { createClientPageResult, normalizePageResult, toRecord } from '@/api/helper'
 import type { PageResult } from '@/types/api'
 import type {
   AttachmentItem,
@@ -11,22 +11,47 @@ import type {
   EnterpriseProfile,
   EnterpriseAuditQuery,
 } from '@/types/business'
-import { AuditAction, AuditStatus, OperationStatus } from '@/enum/status'
+import { AuditAction, AuditStatus, OperationStatus, ServiceType } from '@/enum/status'
+import { ACCOUNT_TYPE } from '@/enum/role'
 import { formatDateTime } from '@/utils/date'
 import { http } from '@/utils/request'
 
-const adminApiPrefix = '/api/admin'
+const adminCertificationPrefix = '/api/admin/admin/certifications'
 const userApiPrefix = '/api/user'
 
+function certificationUrl(type: 'enterprise' | 'institution', id?: string, action?: string) {
+  return [adminCertificationPrefix, type, id, action].filter(Boolean).join('/')
+}
+
+function compactPayload<T extends Record<string, unknown>>(payload: T) {
+  return Object.fromEntries(
+    Object.entries(payload).filter(([, value]) => value !== undefined && value !== null && value !== ''),
+  ) as Partial<T>
+}
+
+function isOperatorSession() {
+  if (typeof window === 'undefined') return false
+
+  try {
+    const raw = localStorage.getItem('user')
+    if (!raw) return false
+    const parsed = JSON.parse(raw) as { userInfo?: { accountType?: string | number } }
+    const accountType = parsed.userInfo?.accountType
+    return accountType === ACCOUNT_TYPE.operator || accountType === 4 || accountType === '4'
+  } catch {
+    return false
+  }
+}
+
 function normalizeEnterpriseProfile(raw: unknown, enterpriseId?: string): EnterpriseProfile {
-  const source = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const source = toRecord(raw)
   const firstLicense = Array.isArray(source.businessLicense)
     ? (source.businessLicense[0] as { id?: string; name?: string; url?: string; fileType?: string } | undefined)
     : (source.businessLicense as { id?: string; name?: string; url?: string; fileType?: string } | undefined)
 
   return {
     enterpriseId: String(source.enterpriseId || source.id || enterpriseId || ''),
-    enterpriseName: String(source.enterpriseName || source.name || ''),
+    enterpriseName: String(source.enterpriseName || source.institutionName || source.name || ''),
     enterpriseType: String(source.enterpriseType || source.enterprise_type || ''),
     capabilities: Array.isArray(source.capabilities) ? (source.capabilities as EnterpriseProfile['capabilities']) : undefined,
     socialCreditCode: String(source.socialCreditCode || source.unifiedCreditCode || source.unifiedSocialCode || ''),
@@ -36,7 +61,7 @@ function normalizeEnterpriseProfile(raw: unknown, enterpriseId?: string): Enterp
     email: String(source.email || ''),
     address: String(source.address || source.registeredAddress || ''),
     intro: String(source.intro || source.enterpriseIntro || ''),
-    serviceTypes: Array.isArray(source.serviceTypes) ? (source.serviceTypes as EnterpriseProfile['serviceTypes']) : [],
+    serviceTypes: normalizeServiceTypes(source.serviceTypes || source.serviceType),
     businessLicense: firstLicense
       ? {
           id: String(firstLicense.id || 'business-license'),
@@ -44,7 +69,14 @@ function normalizeEnterpriseProfile(raw: unknown, enterpriseId?: string): Enterp
           url: String(firstLicense.url || ''),
           fileType: String(firstLicense.fileType || 'pdf'),
         }
-      : undefined,
+      : source.businessLicense
+        ? {
+            id: 'business-license',
+            name: '营业执照',
+            url: String(source.businessLicense),
+            fileType: String(source.businessLicense).split('.').pop() || 'pdf',
+          }
+        : undefined,
     qualificationFiles: Array.isArray(source.qualificationFiles)
       ? (source.qualificationFiles as EnterpriseProfile['qualificationFiles'])
       : [],
@@ -57,11 +89,49 @@ function normalizeEnterpriseType(value: unknown) {
   return String(value || '')
 }
 
+function normalizeServiceTypeValue(value: unknown): ServiceType | null {
+  const text = String(value ?? '').trim()
+  const upper = text.toUpperCase()
+  const map: Record<string, ServiceType> = {
+    INSPECTION: ServiceType.Inspection,
+    CALIBRATION: ServiceType.Metrology,
+    METROLOGY: ServiceType.Metrology,
+    CERTIFICATION: ServiceType.Certification,
+    STANDARDIZATION: ServiceType.Standard,
+    STANDARD: ServiceType.Standard,
+    QUALITY_DIAGNOSIS: ServiceType.Diagnosis,
+    DIAGNOSIS: ServiceType.Diagnosis,
+    QUALITY_TRAINING: ServiceType.Training,
+    TRAINING: ServiceType.Training,
+  }
+  if (map[upper]) return map[upper]
+  if (Object.values(ServiceType).includes(text as ServiceType)) return text as ServiceType
+  return null
+}
+
+function normalizeServiceTypes(value: unknown): ServiceType[] {
+  const values = Array.isArray(value)
+    ? value
+    : String(value || '')
+        .split(/[、,\s]+/)
+        .filter(Boolean)
+
+  return values
+    .map((item) => normalizeServiceTypeValue(item))
+    .filter((item): item is ServiceType => Boolean(item))
+}
+
 function normalizeEnterpriseAuditStatus(value: unknown): AuditStatus {
-  const status = Number(value)
-  if (status === 2) return AuditStatus.Approved
-  if (status === 3) return AuditStatus.Rejected
-  if (status === 4) return AuditStatus.Supplement
+  const text = String(value ?? '').trim().toUpperCase()
+  if (['APPROVED', 'PASS', 'PASSED', 'ENABLE', 'ENABLED', '1', '2'].includes(text)) {
+    return AuditStatus.Approved
+  }
+  if (['REJECTED', 'REJECT', 'FAILED', 'FAIL', '3'].includes(text)) {
+    return AuditStatus.Rejected
+  }
+  if (['SUPPLEMENT', 'SUPPLEMENT_REQUIRED', '4'].includes(text)) {
+    return AuditStatus.Supplement
+  }
   return AuditStatus.Pending
 }
 
@@ -78,24 +148,26 @@ function splitRegion(region: unknown) {
 }
 
 function normalizeEnterpriseAuditItem(raw: unknown): EnterpriseAuditItem {
-  const source = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  const socialCreditCode = String(source.unifiedCreditCode || source.socialCreditCode || '')
+  const source = toRecord(raw)
+  const socialCreditCode = String(
+    source.unifiedCreditCode || source.unified_credit_code || source.socialCreditCode || '',
+  )
   const contactPhone = String(source.contactPhone || '')
   const maskedPhone =
     contactPhone && contactPhone.includes('*')
       ? contactPhone
       : contactPhone.replace(/^(\d{3})\d{4}(\d{4})$/, '$1****$2')
   return {
-    id: String(source.id || source.enterpriseId || ''),
-    enterpriseName: String(source.enterpriseName || source.name || ''),
+    id: String(source.id || source.enterpriseId || source.certificationId || ''),
+    enterpriseName: String(source.enterpriseName || source.institutionName || source.name || ''),
     socialCreditCode,
-    contactName: String(source.contactName || ''),
+    contactName: String(source.contactName || source.legalPerson || ''),
     contactPhone: maskedPhone || contactPhone,
     enterpriseType: normalizeEnterpriseType(source.enterpriseType || source.companyType),
-    serviceTypes: Array.isArray(source.serviceTypes)
-      ? (source.serviceTypes as EnterpriseAuditItem['serviceTypes'])
-      : [],
-    status: normalizeEnterpriseAuditStatus(source.certStatus),
+    serviceTypes: normalizeServiceTypes(source.serviceTypes || source.serviceType),
+    status: normalizeEnterpriseAuditStatus(
+      source.certificationStatus || source.certification_status || source.certStatus || source.status,
+    ),
     submitTime: formatDateTime(source.createTime || source.submitTime, { fallback: '' }),
     reviewerName: source.reviewerName ? String(source.reviewerName) : undefined,
   }
@@ -118,7 +190,9 @@ function normalizeQualificationStatus(expireDate?: string, expireStatus?: unknow
 
 function buildAuditRecords(raw: Record<string, unknown>, detailId: string) {
   const submitTime = formatDateTime(raw.createTime || raw.submitTime, { fallback: '' })
-  const certStatus = normalizeEnterpriseAuditStatus(raw.certStatus)
+  const certStatus = normalizeEnterpriseAuditStatus(
+    raw.certificationStatus || raw.certification_status || raw.certStatus || raw.status,
+  )
   const baseRecords: NonNullable<EnterpriseAuditDetail['auditRecords']> = [
     {
       id: `${detailId}-submit`,
@@ -188,28 +262,34 @@ function certificateToAttachment(item: EnterpriseCertificate): AttachmentItem {
   }
 }
 
-export function getEnterpriseAuditList(params?: EnterpriseAuditQuery): Promise<PageResult<EnterpriseAuditItem>> {
-  if (!isUseOpenApi()) return Promise.resolve({ total: 0, list: [], pageNum: 1, pageSize: 20 } as any)
-
+export function getEnterpriseAuditList(
+  params?: EnterpriseAuditQuery,
+  options?: { silentError?: boolean; timeout?: number },
+): Promise<PageResult<EnterpriseAuditItem>> {
   const needClientFilter = Boolean(params?.enterpriseType)
-  const certStatus =
+  const status =
     params?.status === AuditStatus.Pending
-      ? 0
+      ? 'PENDING'
       : params?.status === AuditStatus.Approved
-        ? 1
+        ? 'APPROVED'
         : params?.status === AuditStatus.Rejected
-          ? 2
+          ? 'REJECTED'
           : undefined
 
   return http<unknown>({
-    url: `${adminApiPrefix}/admin/enterprise/list`,
+    url: certificationUrl('enterprise'),
     method: 'get',
     params: {
+      pageNum: needClientFilter ? 1 : params?.pageNum || 1,
       page: needClientFilter ? 1 : params?.pageNum || 1,
+      pageSize: needClientFilter ? Math.max(Number(params?.pageSize || 10) * 10, 200) : params?.pageSize || 10,
       size: needClientFilter ? Math.max(Number(params?.pageSize || 10) * 10, 200) : params?.pageSize || 10,
       keyword: params?.keyword || undefined,
-      certStatus,
+      status,
+      certificationStatus: status,
     },
+    silentError: options?.silentError,
+    timeout: options?.timeout,
   }).then((res) => {
     const page = normalizePageResult(res, normalizeEnterpriseAuditItem, params)
     const filtered = params?.enterpriseType
@@ -221,22 +301,34 @@ export function getEnterpriseAuditList(params?: EnterpriseAuditQuery): Promise<P
 }
 
 export function getEnterpriseAuditDetail(id: string): Promise<EnterpriseAuditDetail> {
-  if (!isUseOpenApi()) return Promise.resolve({ total: 0, list: [], pageNum: 1, pageSize: 20 } as any)
-
   return Promise.all([
-    http<unknown>({ url: `${userApiPrefix}/enterprise/${id}`, method: 'get' }),
-    loadEnterpriseCertFiles(id),
+    http<unknown>({ url: certificationUrl('enterprise', id), method: 'get', silentError: true }),
+    isOperatorSession() ? Promise.resolve([]) : loadEnterpriseCertFiles(id),
   ]).then(([detailRes, certs]) => {
-    const source = (detailRes && typeof detailRes === 'object' ? detailRes : {}) as Record<string, unknown>
+    const source = toRecord(detailRes)
     const { province, city, district } = splitRegion(source.region)
-    const qualificationFiles = certs.map((item) => ({
+    const rawQualifications = Array.isArray(source.qualifications)
+      ? (source.qualifications as Record<string, unknown>[])
+      : Array.isArray(source.certificates)
+        ? (source.certificates as Record<string, unknown>[])
+        : []
+    const detailCerts = rawQualifications.map((item) => ({
+      id: String(item.id || item.certNo || item.certificateNo || item.qualificationType || ''),
+      certNo: String(item.certNo || item.certificateNo || ''),
+      certName: String(item.certName || item.qualificationType || item.name || item.certificateNo || ''),
+      certFile: String(item.certFile || item.fileUrl || item.url || ''),
+      expireDate: item.expireDate ? String(item.expireDate) : item.validDate ? String(item.validDate) : undefined,
+      raw: item,
+    }))
+    const normalizedCerts = detailCerts.length ? detailCerts : certs
+    const qualificationFiles = normalizedCerts.map((item) => ({
       id: String(item.id || item.certNo || item.certName),
       name: String(item.certName || item.certNo || '资质证书'),
       url: String(item.certFile || ''),
       fileType: String(item.certFile?.toString().split('.').pop() || 'pdf'),
     }))
 
-    const qualifications = certs.map((item) => ({
+    const qualifications = normalizedCerts.map((item) => ({
       id: String(item.id || item.certNo || item.certName),
       name: String(item.certName || item.certNo || '资质证书'),
       number: String(item.certNo || ''),
@@ -245,13 +337,15 @@ export function getEnterpriseAuditDetail(id: string): Promise<EnterpriseAuditDet
     }))
 
     return {
-      id: String(source.id || id),
-      enterpriseName: String(source.enterpriseName || ''),
-      socialCreditCode: String(source.unifiedCreditCode || source.socialCreditCode || ''),
-      contactName: String(source.contactName || ''),
+      id: String(source.id || source.enterpriseId || source.certificationId || id),
+      enterpriseName: String(source.enterpriseName || source.institutionName || ''),
+      socialCreditCode: String(source.unifiedCreditCode || source.unified_credit_code || source.socialCreditCode || ''),
+      contactName: String(source.contactName || source.legalPerson || ''),
       contactPhone: String(source.contactPhone || ''),
       enterpriseType: normalizeEnterpriseType(source.enterpriseType || source.companyType),
-      status: normalizeEnterpriseAuditStatus(source.certStatus),
+      status: normalizeEnterpriseAuditStatus(
+        source.certificationStatus || source.certification_status || source.certStatus || source.status,
+      ),
       submitTime: formatDateTime(source.createTime || source.submitTime, { fallback: '' }),
       reviewerName: source.reviewerName ? String(source.reviewerName) : undefined,
       email: String(source.email || ''),
@@ -262,40 +356,35 @@ export function getEnterpriseAuditDetail(id: string): Promise<EnterpriseAuditDet
       registeredCapital: String(source.registeredCapital || ''),
       companyType: String(source.companyType || ''),
       legalPerson: String(source.legalPerson || ''),
-      serviceTypes: Array.isArray(source.serviceTypes)
-        ? (source.serviceTypes as EnterpriseAuditDetail['serviceTypes'])
-        : [],
+      serviceTypes: normalizeServiceTypes(source.serviceTypes || source.serviceType),
       businessLicense: {
         id: String(source.id || id),
         name: '营业执照',
-        url: String(source.certFileUrl || source.authorizationLetter || ''),
+        url: String(source.businessLicense || source.certFileUrl || source.authorizationLetter || ''),
         fileType: 'pdf',
       },
       qualificationFiles,
       qualifications,
       auditRecords: buildAuditRecords(source, id) as EnterpriseAuditDetail['auditRecords'],
-      remark: String(source.rejectReason || ''),
+      remark: String(source.rejectReason || source.auditRemark || source.remark || ''),
     }
   })
 }
 
 export function submitEnterpriseAuditAction(payload: AuditActionPayload): Promise<boolean> {
-  if (!isUseOpenApi()) return Promise.resolve(true)
-
   return http<boolean>({
-    url: `${adminApiPrefix}/admin/enterprise/${payload.auditId}/audit`,
+    url: certificationUrl('enterprise', payload.auditId, 'audit'),
     method: 'put',
-    params: {
+    data: compactPayload({
       passed: payload.action === AuditAction.Approve,
       rejectReason:
         payload.action === AuditAction.Approve ? undefined : payload.remark || undefined,
-    },
+    }),
+    silentError: true,
   }).then(() => true)
 }
 
 export function getEnterpriseProfile(enterpriseId?: string): Promise<EnterpriseProfile> {
-  if (!isUseOpenApi()) return Promise.resolve({ total: 0, list: [], pageNum: 1, pageSize: 20 } as any)
-
   const request = enterpriseId
     ? http<EnterpriseProfile>({
         url: `${userApiPrefix}/enterprise/${enterpriseId}`,
@@ -327,8 +416,6 @@ export function getEnterpriseProfile(enterpriseId?: string): Promise<EnterpriseP
 }
 
 export function getEnterpriseCapabilities(enterpriseId?: string): Promise<EnterpriseCapabilityProfile> {
-  if (!isUseOpenApi()) return Promise.resolve({ total: 0, list: [], pageNum: 1, pageSize: 20 } as any)
-
   return getEnterpriseProfile(enterpriseId).then((profile) => ({
     enterpriseId: profile.enterpriseId,
     enterpriseName: profile.enterpriseName,
@@ -336,13 +423,73 @@ export function getEnterpriseCapabilities(enterpriseId?: string): Promise<Enterp
   }))
 }
 
-export function updateEnterpriseProfile(payload: EnterpriseProfile): Promise<boolean> {
-  if (!isUseOpenApi() || !payload.enterpriseId) return Promise.resolve(true)
+function serializeAdminServiceType(value: ServiceType) {
+  const map: Record<ServiceType, string> = {
+    [ServiceType.Inspection]: 'INSPECTION',
+    [ServiceType.Metrology]: 'CALIBRATION',
+    [ServiceType.Certification]: 'CERTIFICATION',
+    [ServiceType.Standard]: 'STANDARDIZATION',
+    [ServiceType.Diagnosis]: 'QUALITY_DIAGNOSIS',
+    [ServiceType.Training]: 'QUALITY_TRAINING',
+  }
+  return map[value] || String(value).toUpperCase()
+}
+
+function normalizeAdminEnterpriseType(value: unknown) {
+  const numeric = Number(value)
+  return Number.isFinite(numeric) ? numeric : 1
+}
+
+function buildAdminEnterpriseCertificationPayload(payload: EnterpriseProfile) {
+  const qualificationFiles = payload.qualificationFiles?.map((item) =>
+    compactPayload({
+      fileUrl: item.url,
+      fileName: item.name,
+      certNo: item.id,
+      certName: item.name,
+    }),
+  )
+
+  return compactPayload({
+    enterpriseName: payload.enterpriseName,
+    unifiedCreditCode: payload.socialCreditCode,
+    businessLicense: payload.businessLicense?.url || undefined,
+    legalPerson: payload.legalPerson,
+    contactName: payload.contactName,
+    contactPhone: payload.contactPhone,
+    enterpriseType: normalizeAdminEnterpriseType(payload.enterpriseType),
+    email: payload.email || undefined,
+    registeredCapital: payload.registeredCapital,
+    region: payload.region,
+    address: payload.address,
+    serviceRange: payload.serviceRange || payload.serviceTypes.map((item) => serializeAdminServiceType(item)).join(','),
+    qualification: payload.qualification,
+    introduction: payload.intro || undefined,
+    certFileUrl: payload.certFileUrl,
+    certNo: payload.certNo,
+    certExpiry: payload.certExpiry,
+    certScope: payload.certScope,
+    qualificationFiles: qualificationFiles?.length ? qualificationFiles : undefined,
+  })
+}
+
+export function updateEnterpriseProfile(payload: EnterpriseProfile, options?: { silentError?: boolean }): Promise<boolean> {
+  if (!payload.enterpriseId) return Promise.reject(new Error('enterpriseId is required'))
+
+  if (isOperatorSession()) {
+    return http<boolean>({
+      url: certificationUrl('enterprise', payload.enterpriseId),
+      method: 'put',
+      data: buildAdminEnterpriseCertificationPayload(payload),
+      silentError: options?.silentError,
+    }).then(() => true)
+  }
 
   return http<boolean>({
     url: `${userApiPrefix}/enterprise/${payload.enterpriseId}`,
     method: 'put',
     data: payload,
+    silentError: options?.silentError,
   }).then(() => true)
 }
 
@@ -351,7 +498,7 @@ export function submitEnterpriseProfile(): Promise<boolean> {
 }
 
 function normalizeEnterpriseCertificate(raw: unknown): EnterpriseCertificate {
-  const source = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const source = toRecord(raw)
   return {
     id: String(source.id || source.certId || ''),
     certType: String(source.certType || source.certificateType || 'OTHER'),
@@ -364,7 +511,7 @@ function normalizeEnterpriseCertificate(raw: unknown): EnterpriseCertificate {
 }
 
 function normalizeOcrBusinessLicense(raw: unknown, imageUrl: string): EnterpriseBusinessLicenseOcrResult {
-  const source = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const source = toRecord(raw)
   return {
     enterpriseName: source.enterpriseName ? String(source.enterpriseName) : undefined,
     socialCreditCode: String(source.socialCreditCode || source.unifiedCreditCode || ''),
@@ -378,18 +525,6 @@ function normalizeOcrBusinessLicense(raw: unknown, imageUrl: string): Enterprise
 }
 
 export function ocrBusinessLicense(imageUrl: string): Promise<EnterpriseBusinessLicenseOcrResult> {
-  if (!isUseOpenApi()) {
-    return Promise.resolve({
-      imageUrl,
-      enterpriseName: '苏州智造检测有限公司',
-      socialCreditCode: '91320594MA1Q2A0X1Y',
-      legalPerson: '陈海涛',
-      registeredAddress: '江苏省苏州市工业园区星湖街 28 号',
-      businessScope: '检测、检验、技术服务',
-      raw: {},
-    })
-  }
-
   return http<EnterpriseBusinessLicenseOcrResult>({
     url: `${userApiPrefix}/enterprise/ocr/business-license`,
     method: 'post',
@@ -401,11 +536,8 @@ export function createEnterpriseCertificate(
   enterpriseId: string,
   payload: EnterpriseCertificate,
 ): Promise<EnterpriseCertificate> {
-  if (!isUseOpenApi()) {
-    return Promise.resolve({
-      ...payload,
-      id: payload.id || `cert-${Date.now()}`,
-    })
+  if (isOperatorSession()) {
+    return Promise.resolve(payload)
   }
 
   return http<EnterpriseCertificate>({
@@ -424,7 +556,7 @@ export function createEnterpriseCertificate(
 }
 
 export function getEnterpriseCertificateList(enterpriseId: string): Promise<EnterpriseCertificate[]> {
-  if (!isUseOpenApi()) {
+  if (isOperatorSession()) {
     return Promise.resolve([])
   }
 
@@ -443,7 +575,7 @@ export function getEnterpriseCertificateList(enterpriseId: string): Promise<Ente
 }
 
 export function deleteEnterpriseCertificate(enterpriseId: string, certId: string): Promise<boolean> {
-  if (!isUseOpenApi()) {
+  if (isOperatorSession()) {
     return Promise.resolve(true)
   }
 
@@ -462,10 +594,6 @@ export function upgradeEnterpriseToProvider(
     certScope?: string
   },
 ): Promise<boolean> {
-  if (!isUseOpenApi()) {
-    return Promise.resolve(true)
-  }
-
   return http<void>({
     url: `${userApiPrefix}/enterprise/${enterpriseId}/upgrade-provider`,
     method: 'put',

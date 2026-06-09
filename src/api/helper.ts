@@ -1,19 +1,5 @@
 import type { ListQuery, PageResult } from '@/types/api'
 
-export function isUseMock() {
-  return import.meta.env.VITE_USE_MOCK === 'true'
-}
-
-export function isUseOpenApi() {
-  return !isUseMock()
-}
-
-export function mockPromise<T>(data: T, timeout = 160): Promise<T> {
-  return new Promise((resolve) => {
-    setTimeout(() => resolve(structuredClone(data)), timeout)
-  })
-}
-
 export function toRecord(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
 }

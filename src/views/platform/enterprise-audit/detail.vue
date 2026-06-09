@@ -95,7 +95,7 @@ async function handleSubmit(payload: { action: AuditAction; remark: string }) {
     await submitEnterpriseAuditAction({
       auditId: detail.value.id,
       action: payload.action,
-      remark: payload.remark || '系统示例提交',
+      remark: payload.remark || '审核通过',
     })
     ElMessage.success('审核动作已提交')
     await loadDetail()

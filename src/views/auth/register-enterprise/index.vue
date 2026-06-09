@@ -118,7 +118,7 @@ onBeforeUnmount(() => {
 
 <template>
   <AuthSimpleLayout
-    title="质量创新中心平台"
+    title="AI质检猿"
     subtitle="统一身份认证与业务办理入口"
     card-title="企业注册"
     card-description="企业注册阶段不设置密码，请按分区完整提交账号信息、企业主体信息、企业介绍与营业执照。"
@@ -215,8 +215,9 @@ onBeforeUnmount(() => {
           <FormSectionCard title="附件上传" description="支持图片或 PDF，审核通过后平台将向联系人手机号发送初始密码提醒。">
             <UploadCard
               v-model="form.businessLicense"
+              :limit="5"
               title="营业执照"
-              tip="支持 JPG、PNG、PDF，最多上传 1 个文件"
+              tip="支持 JPG、PNG、PDF，最多上传 5 个文件"
             />
           </FormSectionCard>
         </div>

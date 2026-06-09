@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { init } from '@/utils/echarts'
 import type { ECharts, EChartsCoreOption } from '@/utils/echarts'
+import type * as EChartsModule from '@/utils/echarts'
 
 interface DonutItem {
   label: string
@@ -32,8 +32,17 @@ const props = withDefaults(
 const chartEl = ref<HTMLDivElement>()
 let chart: ECharts | null = null
 let resizeObserver: ResizeObserver | null = null
+let echartsModule: typeof EChartsModule | null = null
 
 const total = computed(() => props.items.reduce((sum, item) => sum + item.value, 0))
+
+async function loadECharts() {
+  if (!echartsModule) {
+    echartsModule = await import('@/utils/echarts')
+  }
+
+  return echartsModule
+}
 
 function createOption(): EChartsCoreOption {
   return {
@@ -92,11 +101,12 @@ function createOption(): EChartsCoreOption {
   }
 }
 
-function renderChart() {
+async function renderChart() {
   if (!chartEl.value) return
+  const echarts = await loadECharts()
 
   if (!chart) {
-    chart = init(chartEl.value)
+    chart = echarts.init(chartEl.value)
   }
 
   chart.setOption(createOption(), true)
@@ -109,7 +119,7 @@ function handleResize() {
 
 onMounted(async () => {
   await nextTick()
-  renderChart()
+  await renderChart()
   window.addEventListener('resize', handleResize)
 
   if (typeof ResizeObserver !== 'undefined' && chartEl.value) {
@@ -124,7 +134,7 @@ watch(
   () => props.items,
   async () => {
     await nextTick()
-    renderChart()
+    await renderChart()
   },
   { deep: true },
 )

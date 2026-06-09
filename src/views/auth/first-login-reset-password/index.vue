@@ -73,7 +73,7 @@ async function handleSubmit() {
 
 <template>
   <AuthSimpleLayout
-    title="质量创新中心平台"
+    title="AI质检猿"
     card-title="首次登录修改密码"
     card-description="平台初始密码仅用于首次登录，请先完成密码重置，再进入系统。"
     max-width="640px"

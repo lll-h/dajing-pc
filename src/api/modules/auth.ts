@@ -264,12 +264,26 @@ async function uploadFile(file: File, category: 'general' | 'license' | 'cert' |
   return request.then((res) => String(res.url || ''))
 }
 
+function normalizeUploadedObjectPath(value: string) {
+  const text = value.trim()
+  if (!text) return ''
+
+  try {
+    const url = new URL(text)
+    const filesIndex = url.pathname.indexOf('/files/')
+    if (filesIndex >= 0) return decodeURIComponent(url.pathname.slice(filesIndex + '/files/'.length))
+    return decodeURIComponent(url.pathname.replace(/^\/+/, ''))
+  } catch {
+    return text.replace(/^https?:\/\/[^/]+\/files\//, '').replace(/^\/+/, '')
+  }
+}
+
 async function ensureUploadedFile(
   item: EnterpriseRegisterForm['businessLicense'][number] | undefined,
   category: 'general' | 'license' | 'cert' | 'id-card' = 'general',
 ) {
   if (!item) return ''
-  if (item.url && !item.raw) return item.url
+  if (item.url && !item.raw) return normalizeUploadedObjectPath(item.url)
   if (item.raw) {
     const uploaded =
       category === 'license'
@@ -280,9 +294,18 @@ async function ensureUploadedFile(
             ? await uploadIdCardFile(item.raw)
             : await uploadGeneralFile(item.raw)
 
-    return String(uploaded.objectName || uploaded.fileKey || uploaded.url || '')
+    return normalizeUploadedObjectPath(String(uploaded.objectName || uploaded.fileKey || uploaded.url || ''))
   }
   return ''
+}
+
+function ensureUploadedFiles(
+  items: EnterpriseRegisterForm['businessLicense'],
+  category: 'general' | 'license' | 'cert' | 'id-card' = 'general',
+) {
+  return Promise.all((items || []).map((item) => ensureUploadedFile(item, category))).then((urls) =>
+    urls.filter(Boolean),
+  )
 }
 
 export function sendSmsCode(payload: SmsCodeParams): Promise<SmsCodeResponse> {
@@ -312,7 +335,8 @@ export function personalRegister(payload: PersonalRegisterForm): Promise<AuthSub
 }
 
 export async function enterpriseRegister(payload: EnterpriseRegisterForm): Promise<AuthSubmitResponse> {
-  const businessLicense = await ensureUploadedFile(payload.businessLicense[0], 'license')
+  const businessLicenses = await ensureUploadedFiles(payload.businessLicense, 'license')
+  const businessLicense = businessLicenses[0] || ''
 
   return http<AuthSubmitResponse>({
     url: '/api/user/enterprise/register',
@@ -321,6 +345,8 @@ export async function enterpriseRegister(payload: EnterpriseRegisterForm): Promi
       enterpriseName: payload.enterpriseName,
       unifiedCreditCode: payload.unifiedSocialCode,
       businessLicense,
+      businessLicenses,
+      businessLicenseUrls: businessLicenses,
       legalPerson: payload.contactName,
       contactName: payload.contactName,
       contactPhone: payload.mobile,
@@ -333,8 +359,56 @@ export async function enterpriseRegister(payload: EnterpriseRegisterForm): Promi
   }).then((res) => normalizeSubmitResponse(res, 'enterprise-register'))
 }
 
-export function institutionApply(_payload: InstitutionApplyForm): Promise<AuthSubmitResponse> {
-  return Promise.reject(new Error('QIP.openapi.json 未提供机构入驻申请接口'))
+function serializeInstitutionServiceType(value: string) {
+  const map: Record<string, string> = {
+    inspection: 'INSPECTION',
+    metrology: 'CALIBRATION',
+    certification: 'CERTIFICATION',
+    standard: 'STANDARDIZATION',
+    diagnosis: 'QUALITY_DIAGNOSIS',
+    training: 'QUALITY_TRAINING',
+  }
+  return map[value] || value.toUpperCase()
+}
+
+export async function institutionApply(payload: InstitutionApplyForm): Promise<AuthSubmitResponse> {
+  const businessLicenses = await ensureUploadedFiles(payload.businessLicense, 'license')
+  const businessLicense = businessLicenses[0] || ''
+  const qualifications = await Promise.all(
+    payload.qualificationCertificates.map(async (item) => {
+      const certFiles = await ensureUploadedFiles(item.certificateFiles, 'cert')
+      const certFile = certFiles[0] || ''
+      return {
+        certNo: item.certificateNo,
+        qualificationType: item.certificateNature,
+        issuingAuthority: undefined,
+        serviceScope: payload.businessScope,
+        expireDate: undefined,
+        certFile,
+      }
+    }),
+  )
+
+  return http<AuthSubmitResponse>({
+    url: '/api/base/institution/certification',
+    method: 'post',
+    data: {
+      institutionName: payload.institutionName,
+      unifiedCreditCode: payload.unifiedSocialCode,
+      legalPerson: payload.legalPerson,
+      establishDate: undefined,
+      registeredAddress: payload.registeredAddress,
+      contactName: payload.contactName,
+      contactPhone: payload.contactMobile,
+      email: undefined,
+      region: payload.region.join(''),
+      address: payload.registeredAddress,
+      registeredCapital: undefined,
+      businessLicense,
+      serviceTypes: payload.serviceTypes.map((item) => serializeInstitutionServiceType(item)),
+      qualifications,
+    },
+  }).then((res) => normalizeSubmitResponse(res, 'institution-apply'))
 }
 
 export function personalPasswordLogin(payload: PasswordLoginForm): Promise<AuthLoginResponse> {

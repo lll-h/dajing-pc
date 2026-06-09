@@ -55,11 +55,36 @@ export const operatorRoutes: RouteRecordRaw = {
           },
         },
         {
+          path: 'user-certification',
+          name: 'OperatorUserCertification',
+          component: () => import('@/views/platform/user-certification/index.vue'),
+          meta: {
+            title: '用户认证',
+            icon: 'Checked',
+            accountTypes: operatorAccountTypes,
+            permissions: [PERMISSION_CODE.operatorUserView],
+            menuCode: MENU_CODE.operatorUserCertification,
+          },
+        },
+        {
+          path: 'institution-info',
+          name: 'OperatorInstitutionInfo',
+          component: () => import('@/views/platform/institution-info/index.vue'),
+          meta: {
+            title: '机构信息',
+            icon: 'OfficeBuilding',
+            accountTypes: operatorAccountTypes,
+            permissions: [PERMISSION_CODE.operatorInstitutionInfoView],
+            menuCode: MENU_CODE.operatorInstitutionInfo,
+          },
+        },
+        {
           path: 'enterprise-audit',
           name: 'OperatorEnterpriseAudit',
           component: () => import('@/views/platform/enterprise-audit/index.vue'),
           meta: {
             title: '企业/机构审核',
+            hidden: true,
             accountTypes: operatorAccountTypes,
             permissions: [PERMISSION_CODE.operatorEnterpriseAuditView],
             menuCode: MENU_CODE.operatorEnterpriseAudit,
@@ -93,7 +118,7 @@ export const operatorRoutes: RouteRecordRaw = {
           name: 'OperatorDemandManagement',
           component: () => import('@/views/platform/demand/index.vue'),
           meta: {
-            title: '需求管理',
+            title: '需求大厅',
             accountTypes: operatorAccountTypes,
             permissions: [PERMISSION_CODE.operatorDemandView],
             menuCode: MENU_CODE.operatorDemand,

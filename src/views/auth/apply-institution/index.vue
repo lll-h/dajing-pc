@@ -217,7 +217,7 @@ onBeforeUnmount(() => {
 
 <template>
   <AuthSimpleLayout
-    title="质量创新中心平台"
+    title="AI质检猿"
     subtitle="统一身份认证与业务办理入口"
     card-title="机构 / 服务提供方入驻"
     card-description="按主体信息、联系人、业务信息、基础附件和资质证书顺序填写，审核通过后平台将向入驻联系人发放初始密码。"
@@ -411,6 +411,7 @@ onBeforeUnmount(() => {
           >
             <UploadCard
               v-model="form.businessLicense"
+              :limit="5"
               title="营业执照 / 法人证书等基础材料"
               tip="支持 JPG、PNG、PDF，建议上传清晰原件扫描件"
             />

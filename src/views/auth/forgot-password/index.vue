@@ -85,7 +85,7 @@ onBeforeUnmount(() => {
 
 <template>
   <AuthSimpleLayout
-    title="质量创新中心平台"
+    title="AI质检猿"
     subtitle="统一身份认证与业务办理入口"
     card-title="忘记密码"
     card-description="当前先支持账号 + 手机号验证码找回方案，后续可直接替换为真实接口。"

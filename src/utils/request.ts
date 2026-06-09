@@ -5,7 +5,12 @@ import { ElMessage } from 'element-plus'
 import type { ApiResponse } from '@/types/api'
 import { getAccessToken, removeAccessToken } from './auth'
 
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://43.138.0.218:8080'
+export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'https://qip.hauchet.cn'
+const API_TIMEOUT = Number(import.meta.env.VITE_API_TIMEOUT || 30000)
+
+export interface AppRequestConfig extends AxiosRequestConfig {
+  silentError?: boolean
+}
 
 export interface ResultEnvelope<T = unknown> extends ApiResponse<T> {
   success?: boolean
@@ -18,7 +23,7 @@ function normalizeAuthorization(token: string) {
 
 const request = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 15000,
+  timeout: Number.isFinite(API_TIMEOUT) && API_TIMEOUT > 0 ? API_TIMEOUT : 30000,
 })
 
 request.interceptors.request.use((config) => {
@@ -86,12 +91,14 @@ request.interceptors.response.use(
       removeAccessToken()
     }
 
-    ElMessage.error(error.response?.data?.message || error.message || '网络异常')
+    if (!(error.config as AppRequestConfig | undefined)?.silentError) {
+      ElMessage.error(error.response?.data?.message || error.message || '网络异常')
+    }
     return Promise.reject(error)
   },
 )
 
-export function http<T = unknown>(config: AxiosRequestConfig) {
+export function http<T = unknown>(config: AppRequestConfig) {
   return request<T, T>(config)
 }
 

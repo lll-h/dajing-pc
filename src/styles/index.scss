@@ -79,20 +79,40 @@ textarea {
 }
 
 .el-table th.el-table__cell {
+  height: var(--dj-table-header-height) !important;
   text-align: center;
+  background: #e9edf4 !important;
+  color: #0f2748;
+  font-size: var(--dj-table-font-size);
+  font-weight: 700;
 }
 
 .el-table th.el-table__cell .cell {
   justify-content: center;
   text-align: center;
+  line-height: var(--dj-table-cell-line-height);
 }
 
 .el-table td.el-table__cell {
+  height: var(--dj-table-row-height) !important;
   text-align: left;
+  color: #0f2748;
+  font-size: var(--dj-table-font-size);
 }
 
 .el-table td.el-table__cell .cell {
   text-align: left;
+  line-height: var(--dj-table-cell-line-height);
+}
+
+.el-table td.el-table__cell .cell button:not(.el-button),
+.el-table td.el-table__cell .cell .text-action,
+.el-table td.el-table__cell .cell .el-button {
+  font-size: var(--dj-table-font-size) !important;
+}
+
+.el-table .el-table__row:hover > td.el-table__cell {
+  background: #f7faff;
 }
 
 @media (max-width: 1280px) {

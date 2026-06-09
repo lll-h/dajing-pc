@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
 import { setupRouterGuard } from './guard'
+import { setupRouteComponentPreload } from './preload'
 import { constantRoutes } from './routes'
 
 const router = createRouter({
@@ -12,5 +13,6 @@ const router = createRouter({
 })
 
 setupRouterGuard(router)
+setupRouteComponentPreload(router)
 
 export default router

@@ -36,6 +36,7 @@ const fileList = computed<UploadUserFile[]>(() =>
     status: item.status === 'fail' ? 'fail' : 'success',
   })),
 )
+const canAddFile = computed(() => fileList.value.length < props.limit)
 
 function updateFiles(fileListValue: UploadUserFile[]) {
   emit(
@@ -76,6 +77,13 @@ const handleChange: UploadProps['onChange'] = async (_file, uploadFiles) => {
 const handleRemove: UploadProps['onRemove'] = (_file, uploadFiles) => {
   updateFiles(uploadFiles)
 }
+
+function removeSelectedFile(uid?: number) {
+  emit(
+    'update:modelValue',
+    (props.modelValue || []).filter((item) => String(item.uid) !== String(uid)),
+  )
+}
 </script>
 
 <template>
@@ -97,7 +105,7 @@ const handleRemove: UploadProps['onRemove'] = (_file, uploadFiles) => {
       :on-change="handleChange"
       :on-remove="handleRemove"
     >
-      <button type="button" class="upload-trigger">
+      <button v-if="canAddFile" type="button" class="upload-trigger">
         <el-icon><Plus /></el-icon>
         <span>选择文件</span>
       </button>
@@ -111,6 +119,9 @@ const handleRemove: UploadProps['onRemove'] = (_file, uploadFiles) => {
             <div class="upload-file__name">{{ file.name }}</div>
             <div class="upload-file__desc">已加入待提交列表</div>
           </div>
+          <button class="upload-file__remove" type="button" aria-label="删除文件" @click.stop="removeSelectedFile(file.uid)">
+            ×
+          </button>
         </div>
       </template>
     </el-upload>
@@ -154,6 +165,16 @@ const handleRemove: UploadProps['onRemove'] = (_file, uploadFiles) => {
   cursor: pointer;
 }
 
+.upload-trigger .el-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #edf4ff;
+  box-shadow: inset 0 0 0 1px #c9dbf4;
+  color: #2f5f9f;
+  font-size: 18px;
+}
+
 :deep(.el-upload-list) {
   margin-top: 14px;
 }
@@ -166,6 +187,7 @@ const handleRemove: UploadProps['onRemove'] = (_file, uploadFiles) => {
 }
 
 .upload-file__icon {
+  flex: 0 0 auto;
   width: 36px;
   height: 36px;
   display: grid;
@@ -175,9 +197,39 @@ const handleRemove: UploadProps['onRemove'] = (_file, uploadFiles) => {
   color: var(--dj-color-primary);
 }
 
+.upload-file__meta {
+  min-width: 0;
+  flex: 1;
+}
+
 .upload-file__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 14px;
   color: #24324d;
+}
+
+.upload-file__remove {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid rgb(239 68 68 / 18%);
+  border-radius: 50%;
+  background: #fff;
+  color: #d92d20;
+  cursor: pointer;
+  font-size: 20px;
+  line-height: 1;
+}
+
+.upload-file__remove:hover {
+  background: #fff1f2;
 }
 
 .upload-file__desc {

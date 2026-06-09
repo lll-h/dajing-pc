@@ -22,7 +22,7 @@ withDefaults(
       <aside class="auth-layout__aside">
         <div class="brand-card">
           <div class="brand-mark">
-            <img src="/logo.png" alt="logo" />
+            <img src="/ai-qc-logo.jpg" alt="AI质检猿" />
           </div>
           <div class="brand-copy">
             <h1>{{ title }}</h1>

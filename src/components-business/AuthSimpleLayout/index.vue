@@ -23,7 +23,7 @@ withDefaults(
     <div class="auth-simple-layout__container">
       <div class="brand-strip">
         <div class="brand-strip__logo">
-          <img src="/logo.png" alt="logo" />
+          <img src="/ai-qc-logo.jpg" alt="AI质检猿" />
         </div>
         <div class="brand-strip__copy">
           <!-- <div class="eyebrow">Quality Innovation Center</div> -->

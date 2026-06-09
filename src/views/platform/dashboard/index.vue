@@ -155,7 +155,7 @@ function jump(path?: string) {
 }
 
 function buildTrendValues(seed: number, factors: number[]) {
-  const base = seed > 0 ? seed : 12
+  const base = seed > 0 ? seed : 0
   return factors.map((factor) => Math.max(0, Math.round(base * factor)))
 }
 
@@ -305,12 +305,12 @@ const pendingItems = computed<PendingItem[]>(() => [
   },
   {
     title: '内容审核',
-    value: getTodoValue(['内容', '公告'], Math.min(workbench.value.recentOperations.length, 9)),
+    value: getTodoValue(['内容', '公告'], 0),
     path: '/operator/business/community-home?tab=news',
   },
   {
     title: '咨询监管',
-    value: getTodoValue(['咨询'], Math.min(workbench.value.todos.length, 9)),
+    value: getTodoValue(['咨询'], 0),
     path: '/operator/business/consult',
   },
   {
@@ -324,9 +324,9 @@ const pendingItems = computed<PendingItem[]>(() => [
 ])
 
 const primaryTrendSeries = computed(() => {
-  const demandSeed = getMetricValue(['需求'], 3, 18)
-  const orderSeed = getMetricValue(['订单'], 0, 15)
-  const reportSeed = getMetricValue(['报告'], 4, 8)
+  const demandSeed = getMetricValue(['需求'], 3)
+  const orderSeed = getMetricValue(['订单'], 0)
+  const reportSeed = getMetricValue(['报告'], 4)
 
   return [
     {
@@ -354,9 +354,9 @@ const primaryTrendStats = computed(() => [
 ])
 
 const serviceTrendSeries = computed(() => {
-  const orderSeed = getMetricValue(['订单'], 0, 16)
-  const reportSeed = getMetricValue(['报告'], 4, 10)
-  const userSeed = getMetricValue(['用户'], 2, 12)
+  const orderSeed = getMetricValue(['订单'], 0)
+  const reportSeed = getMetricValue(['报告'], 4)
+  const userSeed = getMetricValue(['用户'], 2)
 
   return [
     {
@@ -384,9 +384,9 @@ const serviceTrendStats = computed(() => [
 ])
 
 const userTrendSeries = computed(() => {
-  const userSeed = getMetricValue(['用户'], 2, 12)
-  const enterpriseSeed = getMetricValue(['企业', '机构'], 1, 8)
-  const operatorSeed = Math.max((workbench.value.recentOperations || []).length, 3)
+  const userSeed = getMetricValue(['用户'], 2)
+  const enterpriseSeed = getMetricValue(['企业', '机构'], 1)
+  const operatorSeed = workbench.value.recentOperations.length
 
   return [
     {
@@ -407,17 +407,19 @@ const userTrendSeries = computed(() => {
   ]
 })
 
-const structureItems = computed(() => [
-  { label: '检验检测', value: Math.max(getMetricValue(['订单'], 0, 32), 1), color: '#5b8ef8' },
-  {
-    label: '认证认可',
-    value: Math.max(getMetricValue(['企业', '机构'], 1, 20), 1),
-    color: '#63c3cf',
-  },
-  { label: '计量服务', value: Math.max(getMetricValue(['报告'], 4, 16), 1), color: '#55a85e' },
-  { label: '质量培训', value: Math.max(getMetricValue(['用户'], 2, 14), 1), color: '#9fc6ff' },
-  { label: '质量咨询', value: Math.max(getTodoValue(['咨询'], 6), 1), color: '#f3b36b' },
-])
+const structureItems = computed(() =>
+  [
+    { label: '检验检测', value: getMetricValue(['订单'], 0), color: '#5b8ef8' },
+    {
+      label: '认证认可',
+      value: getMetricValue(['企业', '机构'], 1),
+      color: '#63c3cf',
+    },
+    { label: '计量服务', value: getMetricValue(['报告'], 4), color: '#55a85e' },
+    { label: '质量培训', value: getMetricValue(['用户'], 2), color: '#9fc6ff' },
+    { label: '质量咨询', value: getTodoValue(['咨询'], 0), color: '#f3b36b' },
+  ].filter((item) => item.value > 0),
+)
 
 const structureTotal = computed(() =>
   structureItems.value.reduce((sum, item) => sum + item.value, 0),

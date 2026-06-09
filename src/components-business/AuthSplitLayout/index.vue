@@ -27,10 +27,10 @@ withDefaults(
       <aside v-if="!singleColumn" class="auth-split-layout__aside">
         <div class="brand-panel">
           <div class="brand-mark">
-            <img src="/logo.png" alt="logo" />
+            <img src="/ai-qc-logo.jpg" alt="AI质检猿" />
           </div>
           <div class="brand-copy">
-            <div class="eyebrow">Quality Innovation Center</div>
+            <div class="eyebrow">AI Quality Inspection</div>
             <h1>{{ title }}</h1>
           </div>
         </div>

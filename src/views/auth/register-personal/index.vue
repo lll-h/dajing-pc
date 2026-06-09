@@ -122,7 +122,7 @@ onBeforeUnmount(() => {
 
 <template>
   <AuthSimpleLayout
-    title="质量创新中心平台"
+    title="AI质检猿"
     subtitle="统一身份认证与业务办理入口"
     card-title="个人注册"
     card-description="完成手机号验证和密码设置后即可直接进入系统，无需审核。"

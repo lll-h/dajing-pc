@@ -66,6 +66,11 @@ export interface UserItem {
   accountGroup?: 'personal' | 'enterprise' | 'operator'
   accountType?: AccountType
   currentIdentity?: CurrentIdentity
+  enterpriseId?: string
+  username?: string
+  realName?: string
+  nickname?: string
+  realNameVerified?: boolean
   name: string
   mobile: string
   email?: string
@@ -136,7 +141,15 @@ export interface EnterpriseProfile {
   contactName: string
   contactPhone: string
   email: string
+  region?: string
   address: string
+  registeredCapital?: string
+  serviceRange?: string
+  qualification?: string
+  certFileUrl?: string
+  certNo?: string
+  certExpiry?: string
+  certScope?: string
   intro?: string
   serviceTypes: ServiceType[]
   businessLicense?: AttachmentItem
@@ -187,7 +200,19 @@ export interface DemandItem {
   enterpriseName: string
   publishMode: PublishMode
   status: DemandStatus
+  statusText?: string
   createdAt: string
+  publishedAt?: string
+  expectedFinishDate?: string
+  region?: string
+  detailAddress?: string
+  qualificationRequirement?: string
+  isUrgent?: boolean
+  budgetAmount?: number
+  budgetMin?: number
+  budgetMax?: number
+  communicatedEnterprises?: string[]
+  bidCount?: number
   assignedOrg?: string
   contactName: string
   contactPhone: string
@@ -399,11 +424,16 @@ export interface ServiceItem {
   defaultStd?: string
   price?: number
   cycleDays?: number
+  cycleNegotiable?: boolean
   supportCma?: boolean
   supportCnas?: boolean
   supportUrgent?: boolean
   urgentExtraFee?: number
   coverUrl?: string
+  sampleMailingAddress?: string
+  serviceRequirement?: string
+  videoUrl?: string
+  imageUrls?: string[]
   sort?: number
   viewCount?: number
   orderCount?: number
@@ -469,12 +499,17 @@ export interface ServiceForm {
   priceText: string
   price?: number
   cycleDays?: number
+  cycleNegotiable?: boolean
   supportCma?: boolean
   supportCnas?: boolean
   supportUrgent?: boolean
   urgentExtraFee?: number
   description: string
   coverUrl?: string
+  sampleMailingAddress?: string
+  serviceRequirement?: string
+  videoUrl?: string
+  imageUrls?: string[]
   sort?: number
 }
 

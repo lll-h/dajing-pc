@@ -1,7 +1,6 @@
 import {
   createClientPageResult,
   createEmptyPageResult,
-  isUseMock,
   normalizePageResult,
   toRecord,
 } from '@/api/helper'
@@ -18,24 +17,16 @@ import type {
 import { ServiceShelfStatus, ServiceType } from '@/enum/status'
 import { formatDateTime } from '@/utils/date'
 import { http } from '@/utils/request'
-import {
-  mockDeleteService,
-  mockGetServiceList,
-  mockSaveService,
-  mockToggleServiceStatus,
-} from '@/mock/modules/service'
-import {
-  mockGetEnterpriseAuditDetail,
-  mockGetEnterpriseAuditList,
-} from '@/mock/modules/enterprise'
 
 import { getEnterpriseAuditDetail, getEnterpriseAuditList } from './enterprise'
 
 const DEFAULT_SERVICE_PAGE_SIZE = 10
 const SERVICE_FETCH_SIZE = 200
 const INSTITUTION_LOOKUP_PAGE_SIZE = 100
+const INSTITUTION_LOOKUP_TIMEOUT = Number(import.meta.env.VITE_INSTITUTION_LIST_TIMEOUT || 4500)
 const DEFAULT_SERVICE_PRICE = 0.01
 const DEFAULT_SERVICE_CYCLE_DAYS = 7
+const SERVICE_API_PREFIX = '/api/base/institution/service'
 
 type InstitutionSummary = {
   id: string
@@ -49,6 +40,15 @@ type ServiceSavePayload = ServiceForm & {
   enterpriseName?: string
   institutionId?: string
 }
+
+type ServiceOwnerLookup = {
+  id: string
+  enterpriseId?: string
+  institutionName?: string
+  name?: string
+}
+
+const allServiceRequests = new Map<string, Promise<ServiceItem[]>>()
 
 function toOptionalNumber(value: unknown) {
   if (value === undefined || value === null || value === '') return undefined
@@ -80,19 +80,40 @@ function buildOperatorEnterpriseQuery(
 }
 
 function normalizeServiceStatus(value: unknown): ServiceShelfStatus {
-  const status = Number(value)
-  if (status === 1) return ServiceShelfStatus.Enabled
-  if (status === 2) return ServiceShelfStatus.Reviewing
+  const text = String(value ?? '').trim().toUpperCase()
+  if (['1', 'ENABLED', 'ENABLE', ServiceShelfStatus.Enabled.toUpperCase()].includes(text)) {
+    return ServiceShelfStatus.Enabled
+  }
+  if (['2', 'REVIEWING', 'AUDITING', ServiceShelfStatus.Reviewing.toUpperCase()].includes(text)) {
+    return ServiceShelfStatus.Reviewing
+  }
   return ServiceShelfStatus.Disabled
 }
 
 function serializeServiceStatus(value?: ServiceQuery['status']) {
   if (value === ServiceShelfStatus.Enabled) return 1
   if (value === ServiceShelfStatus.Disabled) return 0
+  if (value === ServiceShelfStatus.Reviewing) return 2
   return undefined
 }
 
-function normalizeServiceType(_value?: unknown): ServiceType {
+function normalizeServiceType(value?: unknown): ServiceType {
+  const text = String(value ?? '').trim()
+  const upper = text.toUpperCase()
+  const map: Record<string, ServiceType> = {
+    INSPECTION: ServiceType.Inspection,
+    CALIBRATION: ServiceType.Metrology,
+    METROLOGY: ServiceType.Metrology,
+    CERTIFICATION: ServiceType.Certification,
+    STANDARDIZATION: ServiceType.Standard,
+    STANDARD: ServiceType.Standard,
+    QUALITY_DIAGNOSIS: ServiceType.Diagnosis,
+    DIAGNOSIS: ServiceType.Diagnosis,
+    QUALITY_TRAINING: ServiceType.Training,
+    TRAINING: ServiceType.Training,
+  }
+  if (map[upper]) return map[upper]
+  if (Object.values(ServiceType).includes(text as ServiceType)) return text as ServiceType
   return ServiceType.Inspection
 }
 
@@ -101,18 +122,34 @@ function formatServicePrice(value?: number) {
   return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/\.?0+$/, '')
 }
 
+function isCycleNegotiable(source: Record<string, unknown>) {
+  const cycleDays = Number(source.cycleDays)
+  const text = String(source.priceText || source.cycleText || source.serviceCycle || '')
+  return (
+    source.cycleNegotiable === true ||
+    Number(source.cycleNegotiable) === 1 ||
+    (Number.isFinite(cycleDays) && cycleDays <= 0) ||
+    /面议|商议/.test(text)
+  )
+}
+
 function buildServicePriceText(source: Record<string, unknown>) {
   const price = Number(source.price)
   const cycleDays = Number(source.cycleDays)
-  const urgentSupported = Number(source.supportUrgent) === 1
+  const urgentSupported = Number(source.supportUrgent) === 1 || source.supportUrgent === true
   const urgentExtraFee = Number(source.urgentExtraFee)
+  const cycleNegotiable = isCycleNegotiable(source)
 
   const segments = [
-    Number.isFinite(price) ? `￥${formatServicePrice(price)}` : '',
-    Number.isFinite(cycleDays) && cycleDays > 0 ? `${cycleDays}天` : '',
+    Number.isFinite(price) ? formatServicePrice(price) : '',
+    cycleNegotiable
+      ? '周期面议'
+      : Number.isFinite(cycleDays) && cycleDays > 0
+        ? `${cycleDays}天`
+        : '',
     urgentSupported
       ? Number.isFinite(urgentExtraFee) && urgentExtraFee > 0
-        ? `加急 +￥${formatServicePrice(urgentExtraFee)}`
+        ? `加急 +${formatServicePrice(urgentExtraFee)}`
         : '支持加急'
       : '',
   ].filter(Boolean)
@@ -130,43 +167,76 @@ function normalizeInstitutionSummary(raw: unknown): InstitutionSummary {
   }
 }
 
+function normalizeMediaList(raw: unknown) {
+  return Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).list)
+      ? ((raw as Record<string, unknown>).list as unknown[])
+      : []
+}
+
 function normalizeServiceItem(raw: unknown): ServiceItem {
   const source = toRecord(raw)
   const price = Number(source.price)
   const cycleDays = Number(source.cycleDays)
+  const cycleNegotiable = isCycleNegotiable(source)
   const urgentExtraFee = Number(source.urgentExtraFee)
   const sort = Number(source.sort)
   const viewCount = Number(source.viewCount)
   const orderCount = Number(source.orderCount)
-  const inspectionItemId = String(source.inspectionItemId || '')
+  const inspectionItemId = String(source.inspectionItemId || source.serviceCode || '')
+  const mediaList = normalizeMediaList(source.mediaList) as Record<string, unknown>[]
+  const mediaByType = (type: string) =>
+    mediaList
+      .filter((item) => String(item.mediaType || item.type || '').toUpperCase() === type)
+      .sort((a, b) => Number(a.sort || 0) - Number(b.sort || 0))
+  const coverMedia = mediaByType('COVER')[0]
+  const videoMedia = mediaByType('VIDEO')[0]
+  const galleryUrls = mediaByType('GALLERY')
+    .map((item) => String(item.mediaUrl || item.url || ''))
+    .filter(Boolean)
 
   return {
     id: String(source.id || ''),
     institutionId: String(source.institutionId || ''),
     enterpriseId: String(source.enterpriseId || ''),
-    enterpriseName: String(source.enterpriseName || ''),
+    enterpriseName: String(source.enterpriseName || source.institutionName || ''),
     inspectionItemId: inspectionItemId || undefined,
     serviceCode: inspectionItemId || undefined,
-    serviceName: String(source.serviceName || ''),
+    serviceName: String(source.serviceName || source.name || ''),
     serviceType: normalizeServiceType(source.serviceType),
-    categoryCode: String(source.category || ''),
-    categoryName: String(source.category || ''),
-    specification: String(source.defaultStd || source.sampleType || ''),
+    categoryCode: String(source.categoryCode || source.category || ''),
+    categoryName: String(source.categoryName || source.category || ''),
+    specification: String(source.specification || source.defaultStd || source.sampleType || ''),
     sampleType: String(source.sampleType || ''),
     defaultStd: String(source.defaultStd || ''),
-    targetCustomer: String(source.sampleType || ''),
-    priceText: buildServicePriceText(source),
+    targetCustomer: String(source.targetCustomer || source.sampleType || ''),
+    priceText: source.priceText ? String(source.priceText) : buildServicePriceText(source),
     status: normalizeServiceStatus(source.status),
-    updatedAt: formatDateTime(source.updateTime || source.createTime, { fallback: '' }),
-    description: String(source.description || ''),
+    updatedAt: formatDateTime(source.updateTime || source.updatedAt || source.createTime, {
+      fallback: '',
+    }),
+    description: String(source.description || source.detailContent || ''),
     price: Number.isFinite(price) ? price : undefined,
-    cycleDays: Number.isFinite(cycleDays) && cycleDays > 0 ? cycleDays : undefined,
-    supportCma: Number(source.supportCma) === 1,
-    supportCnas: Number(source.supportCnas) === 1,
-    supportUrgent: Number(source.supportUrgent) === 1,
+    cycleDays: !cycleNegotiable && Number.isFinite(cycleDays) && cycleDays > 0 ? cycleDays : undefined,
+    cycleNegotiable,
+    supportCma: Number(source.supportCma) === 1 || source.supportCma === true,
+    supportCnas: Number(source.supportCnas) === 1 || source.supportCnas === true,
+    supportUrgent: Number(source.supportUrgent) === 1 || source.supportUrgent === true,
     urgentExtraFee:
       Number.isFinite(urgentExtraFee) && urgentExtraFee >= 0 ? urgentExtraFee : undefined,
-    coverUrl: String(source.coverUrl || ''),
+    coverUrl: String(source.coverUrl || coverMedia?.mediaUrl || coverMedia?.url || ''),
+    sampleMailingAddress: String(source.sampleMailingAddress || source.sampleAddress || ''),
+    serviceRequirement: String(source.serviceRequirement || source.requirement || ''),
+    videoUrl: String(source.videoUrl || videoMedia?.mediaUrl || videoMedia?.url || ''),
+    imageUrls: galleryUrls.length
+      ? galleryUrls
+      : Array.isArray(source.imageUrls)
+        ? source.imageUrls.map(String).filter(Boolean)
+        : String(source.imageUrls || source.images || '')
+            .split(/[,\n]+/)
+            .map((item) => item.trim())
+            .filter(Boolean),
     sort: Number.isFinite(sort) ? sort : undefined,
     viewCount: Number.isFinite(viewCount) ? viewCount : undefined,
     orderCount: Number.isFinite(orderCount) ? orderCount : undefined,
@@ -215,39 +285,15 @@ function filterServiceItems(
   return items.filter((item) => {
     if (!isSameOperatorServiceOwner(item, params)) return false
     if (params.status && item.status !== params.status) return false
-    if (params.serviceType && params.serviceType !== ServiceType.Inspection) return false
+    if (params.serviceType && item.serviceType !== params.serviceType) return false
     if (!matchServiceKeyword(item, String(params.keyword || ''))) return false
     return true
   })
 }
 
-function buildEnterpriseServiceStats(
-  services: ServiceItem[],
-  enterpriseId: string,
-  enterpriseName: string,
-) {
-  const matched = services.filter(
-    (item) => item.enterpriseId === enterpriseId || item.enterpriseName === enterpriseName,
-  )
-  const latest = matched
-    .map((item) => item.updatedAt)
-    .filter(Boolean)
-    .sort((a, b) => String(b).localeCompare(String(a)))[0]
-
-  return {
-    serviceTotal: matched.length,
-    enabledServiceCount: matched.filter((item) => item.status === ServiceShelfStatus.Enabled).length,
-    disabledServiceCount: matched.filter((item) => item.status === ServiceShelfStatus.Disabled).length,
-    latestServiceUpdate: latest || '',
-  }
-}
-
 function normalizeOperatorEnterpriseServiceItem(
   source: Awaited<ReturnType<typeof getEnterpriseAuditList>>['list'][number],
-  services: ServiceItem[],
 ): OperatorEnterpriseServiceItem {
-  const stats = buildEnterpriseServiceStats(services, source.id, source.enterpriseName)
-
   return {
     id: source.id,
     enterpriseId: source.id,
@@ -259,12 +305,10 @@ function normalizeOperatorEnterpriseServiceItem(
     serviceTypes: source.serviceTypes,
     status: source.status,
     submitTime: source.submitTime,
-    serviceTotal: isUseMock() ? stats.serviceTotal : null,
-    enabledServiceCount: isUseMock() ? stats.enabledServiceCount : null,
-    disabledServiceCount: isUseMock() ? stats.disabledServiceCount : null,
-    latestServiceUpdate: isUseMock()
-      ? formatDateTime(stats.latestServiceUpdate, { fallback: '' })
-      : undefined,
+    serviceTotal: null,
+    enabledServiceCount: null,
+    disabledServiceCount: null,
+    latestServiceUpdate: undefined,
   }
 }
 
@@ -282,6 +326,33 @@ function parseServiceCycleDays(value?: string) {
   return DEFAULT_SERVICE_CYCLE_DAYS
 }
 
+function buildServiceMediaList(payload: Pick<ServiceSavePayload, 'coverUrl' | 'videoUrl' | 'imageUrls'>) {
+  return [
+    payload.coverUrl
+      ? {
+          mediaType: 'COVER',
+          mediaUrl: payload.coverUrl,
+          sort: 0,
+          isPrimary: true,
+        }
+      : null,
+    payload.videoUrl
+      ? {
+          mediaType: 'VIDEO',
+          mediaUrl: payload.videoUrl,
+          sort: 1,
+          isPrimary: false,
+        }
+      : null,
+    ...(payload.imageUrls || []).filter(Boolean).map((url, index) => ({
+      mediaType: 'GALLERY',
+      mediaUrl: url,
+      sort: index + 2,
+      isPrimary: false,
+    })),
+  ].filter(Boolean)
+}
+
 function buildServicePayload(payload: ServiceSavePayload) {
   const rawCode = String(payload.inspectionItemId || payload.serviceCode || '').trim()
   const inspectionItemId = toOptionalNumber(rawCode)
@@ -289,20 +360,31 @@ function buildServicePayload(payload: ServiceSavePayload) {
     typeof payload.price === 'number' && Number.isFinite(payload.price) && payload.price > 0
       ? payload.price
       : parseServicePrice(payload.priceText)
+  const cycleNegotiable = Boolean(payload.cycleNegotiable)
   const cycleDays =
-    typeof payload.cycleDays === 'number' &&
-    Number.isFinite(payload.cycleDays) &&
-    payload.cycleDays > 0
-      ? payload.cycleDays
-      : parseServiceCycleDays(payload.priceText)
+    cycleNegotiable
+      ? 0
+      : typeof payload.cycleDays === 'number' &&
+          Number.isFinite(payload.cycleDays) &&
+          payload.cycleDays > 0
+        ? payload.cycleDays
+        : parseServiceCycleDays(payload.priceText)
 
   return {
     serviceName: payload.serviceName,
-    category: payload.categoryCode || '检测服务',
+    category: payload.categoryCode || payload.categoryName || undefined,
+    categoryCode: payload.categoryCode || undefined,
+    categoryName: payload.categoryName || undefined,
     sampleType: payload.sampleType || payload.targetCustomer || undefined,
     defaultStd: payload.defaultStd || payload.specification || undefined,
     price,
+    priceText: buildServicePriceText({
+      ...payload,
+      cycleDays,
+      cycleNegotiable,
+    }),
     cycleDays,
+    cycleNegotiable: cycleNegotiable ? 1 : 0,
     supportCma: payload.supportCma ? 1 : 0,
     supportCnas: payload.supportCnas ? 1 : 0,
     supportUrgent: payload.supportUrgent ? 1 : 0,
@@ -311,12 +393,49 @@ function buildServicePayload(payload: ServiceSavePayload) {
         ? payload.urgentExtraFee
         : undefined,
     description: payload.description || undefined,
+    detailContent: payload.description || undefined,
     coverUrl: payload.coverUrl || undefined,
+    sampleMailingAddress: payload.sampleMailingAddress || undefined,
+    serviceRequirement: payload.serviceRequirement || undefined,
+    videoUrl: payload.videoUrl || undefined,
+    imageUrls: payload.imageUrls?.filter(Boolean),
+    mediaList: buildServiceMediaList(payload),
     inspectionItemId,
     enterpriseId: toOptionalNumber(payload.enterpriseId),
     institutionId: toOptionalNumber(payload.institutionId),
     sort: typeof payload.sort === 'number' ? payload.sort : 0,
   }
+}
+
+function mergeServiceMedia(item: ServiceItem, mediaRaw: unknown): ServiceItem {
+  const mediaList = normalizeMediaList(mediaRaw)
+  if (!mediaList.length) return item
+
+  return {
+    ...item,
+    ...normalizeServiceItem({
+      ...item,
+      mediaList,
+    }),
+  }
+}
+
+function fetchServiceMedia(id: string) {
+  return http<unknown>({
+    url: `${SERVICE_API_PREFIX}/${id}/media`,
+    method: 'get',
+    silentError: true,
+  })
+}
+
+function saveServiceMedia(id: string, payload: ServiceSavePayload) {
+  if (!id) return Promise.resolve(true)
+  return http<unknown>({
+    url: `${SERVICE_API_PREFIX}/${id}/media`,
+    method: 'put',
+    data: buildServiceMediaList(payload),
+    silentError: true,
+  }).then(() => true)
 }
 
 async function findInstitutionByEnterprise(
@@ -331,12 +450,24 @@ async function findInstitutionByEnterprise(
       page: 1,
       size: INSTITUTION_LOOKUP_PAGE_SIZE,
     },
-  }).then((res) =>
-    normalizePageResult(res, normalizeInstitutionSummary, {
-      pageNum: 1,
-      pageSize: INSTITUTION_LOOKUP_PAGE_SIZE,
-    }),
-  )
+    timeout:
+      Number.isFinite(INSTITUTION_LOOKUP_TIMEOUT) && INSTITUTION_LOOKUP_TIMEOUT > 0
+        ? INSTITUTION_LOOKUP_TIMEOUT
+        : 4500,
+    silentError: true,
+  })
+    .then((res) =>
+      normalizePageResult(res, normalizeInstitutionSummary, {
+        pageNum: 1,
+        pageSize: INSTITUTION_LOOKUP_PAGE_SIZE,
+      }),
+    )
+    .catch(() =>
+      createEmptyPageResult<InstitutionSummary>(
+        { pageNum: 1, pageSize: INSTITUTION_LOOKUP_PAGE_SIZE },
+        INSTITUTION_LOOKUP_PAGE_SIZE,
+      ),
+    )
 
   const exactByEnterpriseId = page.list.find((item) => item.enterpriseId === enterpriseId)
   if (exactByEnterpriseId) return exactByEnterpriseId
@@ -349,17 +480,35 @@ async function findInstitutionByEnterprise(
 
 function fetchMyServicesPage(params?: ServiceQuery) {
   return http<unknown>({
-    url: '/api/base/institution/service/my',
+    url: `${SERVICE_API_PREFIX}/my`,
     method: 'get',
+    silentError: true,
     params: {
       status: serializeServiceStatus(params?.status),
+      pageNum: params?.pageNum || 1,
       page: params?.pageNum || 1,
+      pageSize: params?.pageSize || DEFAULT_SERVICE_PAGE_SIZE,
       size: params?.pageSize || DEFAULT_SERVICE_PAGE_SIZE,
     },
-  }).then((res) => normalizePageResult(res, normalizeServiceItem, params, DEFAULT_SERVICE_PAGE_SIZE))
+  }).then((res) =>
+    normalizePageResult(res, normalizeServiceItem, params, DEFAULT_SERVICE_PAGE_SIZE),
+  )
 }
 
 async function fetchMyServicesAll(status?: ServiceQuery['status']) {
+  const cacheKey = String(status || '')
+  const pending = allServiceRequests.get(cacheKey)
+  if (pending) return pending
+
+  const request = fetchMyServicesAllUncached(status).finally(() => {
+    allServiceRequests.delete(cacheKey)
+  })
+
+  allServiceRequests.set(cacheKey, request)
+  return request
+}
+
+async function fetchMyServicesAllUncached(status?: ServiceQuery['status']) {
   const firstPage = await fetchMyServicesPage({
     pageNum: 1,
     pageSize: SERVICE_FETCH_SIZE,
@@ -382,13 +531,39 @@ async function fetchMyServicesAll(status?: ServiceQuery['status']) {
   return [firstPage, ...rest].flatMap((page) => page.list)
 }
 
+export async function getOperatorServiceCountsByOwners(
+  owners: ServiceOwnerLookup[],
+  status?: ServiceQuery['status'],
+) {
+  if (!owners.length) return new Map<string, number>()
+
+  const allServices = await fetchMyServicesAll(status)
+  return owners.reduce((countMap, owner) => {
+    const ownerId = String(owner.id || '')
+    const enterpriseId = String(owner.enterpriseId || owner.id || '')
+    const enterpriseName = String(owner.institutionName || owner.name || '')
+    const matched = filterServiceItems(allServices, {
+      pageNum: 1,
+      pageSize: SERVICE_FETCH_SIZE,
+      status,
+      enterpriseId,
+      enterpriseName,
+      institutionId: ownerId,
+    })
+
+    countMap.set(ownerId, matched.length)
+    return countMap
+  }, new Map<string, number>())
+}
+
 function updateServiceShelfStatus(id: string, currentStatus: ServiceShelfStatus) {
   return http<unknown>({
     url:
       currentStatus === ServiceShelfStatus.Enabled
-        ? `/api/base/institution/service/${id}/unshelve`
-        : `/api/base/institution/service/${id}/shelve`,
+        ? `${SERVICE_API_PREFIX}/${id}/unshelve`
+        : `${SERVICE_API_PREFIX}/${id}/shelve`,
     method: 'put',
+    silentError: true,
   }).then(() => true)
 }
 
@@ -408,23 +583,9 @@ export async function getOperatorEnterpriseServiceList(
   params?: OperatorEnterpriseServiceQuery,
 ): Promise<PageResult<OperatorEnterpriseServiceItem>> {
   const enterpriseQuery = buildOperatorEnterpriseQuery(params)
-  const serviceQuery = buildEmptyServiceQuery({
-    pageNum: 1,
-    pageSize: 500,
-    scope: 'all',
-  })
-
-  const [enterprisePage, servicePage] = await Promise.all([
-    isUseMock()
-      ? mockGetEnterpriseAuditList(enterpriseQuery)
-      : getEnterpriseAuditList(enterpriseQuery),
-    isUseMock()
-      ? mockGetServiceList(serviceQuery)
-      : Promise.resolve(createEmptyPageResult<ServiceItem>(serviceQuery, 500)),
-  ])
-
+  const enterprisePage = await getEnterpriseAuditList(enterpriseQuery)
   const mappedList = enterprisePage.list.map((item) =>
-    normalizeOperatorEnterpriseServiceItem(item, servicePage.list),
+    normalizeOperatorEnterpriseServiceItem(item),
   )
   const filteredList = params?.serviceType
     ? mappedList.filter((item) => item.serviceTypes.includes(params.serviceType as ServiceType))
@@ -448,9 +609,7 @@ export async function getOperatorEnterpriseServiceList(
 export async function getOperatorEnterpriseServiceDetail(
   enterpriseId: string,
 ): Promise<OperatorEnterpriseServiceDetail> {
-  const detail = isUseMock()
-    ? await mockGetEnterpriseAuditDetail(enterpriseId)
-    : await getEnterpriseAuditDetail(enterpriseId)
+  const detail = await getEnterpriseAuditDetail(enterpriseId)
 
   return {
     enterpriseId: detail.id,
@@ -471,29 +630,17 @@ export async function getOperatorEnterpriseServiceDetail(
 export async function getOperatorServiceListByEnterprise(
   enterpriseId: string,
   enterpriseName: string,
-  params?: ServiceQuery,
+  params?: ServiceQuery & { institutionId?: string },
 ): Promise<PageResult<ServiceItem>> {
   const query = buildEmptyServiceQuery(params)
-
-  if (isUseMock()) {
-    return mockGetServiceList({
-      ...query,
-      scope: 'all',
-    }).then((res) => {
-      const list = res.list.filter(
-        (item) => item.enterpriseId === enterpriseId || item.enterpriseName === enterpriseName,
-      )
-      return createClientPageResult(list, query)
-    })
-  }
-
-  const institution = await findInstitutionByEnterprise(enterpriseId, enterpriseName)
+  const institutionId = params?.institutionId
+  const institution = institutionId ? null : await findInstitutionByEnterprise(enterpriseId, enterpriseName)
   const allServices = await fetchMyServicesAll(query.status)
   const filtered = filterServiceItems(allServices, {
     ...query,
     enterpriseId,
     enterpriseName,
-    institutionId: institution?.id,
+    institutionId: institutionId || institution?.id,
   })
 
   return createClientPageResult(filtered, query, DEFAULT_SERVICE_PAGE_SIZE)
@@ -501,10 +648,6 @@ export async function getOperatorServiceListByEnterprise(
 
 export function getServiceList(params?: ServiceQuery): Promise<PageResult<ServiceItem>> {
   const query = buildEmptyServiceQuery(params)
-
-  if (isUseMock()) {
-    return mockGetServiceList(query)
-  }
 
   if (!query.keyword && !query.serviceType) {
     return fetchMyServicesPage(query)
@@ -516,49 +659,39 @@ export function getServiceList(params?: ServiceQuery): Promise<PageResult<Servic
 }
 
 export function getServiceDetail(id: string): Promise<ServiceItem> {
-  if (isUseMock()) {
-    return mockGetServiceList({
-      pageNum: 1,
-      pageSize: SERVICE_FETCH_SIZE,
-      scope: 'all',
-    }).then((page) => {
-      const matched = page.list.find((item) => item.id === id)
-      if (!matched) {
-        throw new Error(`未找到服务：${id}`)
-      }
-      return matched
-    })
-  }
-
   return http<unknown>({
-    url: `/api/base/institution/service/${id}`,
+    url: `${SERVICE_API_PREFIX}/${id}`,
     method: 'get',
-  }).then((res) => normalizeServiceItem(res))
+    silentError: true,
+  }).then((res) =>
+    fetchServiceMedia(id)
+      .then((media) => mergeServiceMedia(normalizeServiceItem(res), media))
+      .catch(() => normalizeServiceItem(res)),
+  )
 }
 
 export function saveService(payload: ServiceSavePayload): Promise<string> {
-  if (isUseMock()) return mockSaveService(payload)
-
   return http<number | string>({
-    url: payload.id ? `/api/base/institution/service/${payload.id}` : '/api/base/institution/service',
+    url: payload.id ? `${SERVICE_API_PREFIX}/${payload.id}` : SERVICE_API_PREFIX,
     method: payload.id ? 'put' : 'post',
     data: buildServicePayload(payload),
-  }).then((res) => String(res || payload.id || ''))
+    silentError: true,
+  }).then((res) => {
+    const id = String(res || payload.id || '')
+    return saveServiceMedia(id, payload).catch(() => true).then(() => id)
+  })
 }
 
 export async function toggleServiceStatus(id: string): Promise<boolean> {
-  if (isUseMock()) return mockToggleServiceStatus(id)
-
   const detail = await getServiceDetail(id)
   return updateServiceShelfStatus(id, detail.status)
 }
 
 export function deleteService(id: string): Promise<boolean> {
-  if (isUseMock()) return mockDeleteService(id)
-
   return http<unknown>({
-    url: `/api/base/institution/service/${id}`,
+    url: `${SERVICE_API_PREFIX}/${id}`,
     method: 'delete',
+    silentError: true,
   }).then(() => true)
 }
 
@@ -566,7 +699,6 @@ export function toggleOperatorServiceStatus(
   id: string,
   currentStatus = ServiceShelfStatus.Enabled,
 ): Promise<boolean> {
-  if (isUseMock()) return mockToggleServiceStatus(id)
   return updateServiceShelfStatus(id, currentStatus)
 }
 

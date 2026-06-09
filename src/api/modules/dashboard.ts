@@ -13,6 +13,18 @@ import type {
 import { http } from '@/utils/request'
 
 const adminApiPrefix = '/api/admin'
+const WORKBENCH_REQUEST_TIMEOUT = Number(import.meta.env.VITE_WORKBENCH_API_TIMEOUT || 4500)
+const DASHBOARD_CACHE_TTL = 60 * 1000
+
+interface DashboardCache<T> {
+  value: T
+  expiresAt: number
+}
+
+let platformDashboardCache: DashboardCache<PlatformWorkbenchData> | null = null
+let platformDashboardInFlight: Promise<PlatformWorkbenchData> | null = null
+let merchantDashboardCache: DashboardCache<MerchantWorkbenchData> | null = null
+let merchantDashboardInFlight: Promise<MerchantWorkbenchData> | null = null
 
 interface TrendPoint {
   date: string
@@ -145,11 +157,23 @@ function normalizeList<T>(raw: unknown, mapper: (item: unknown, index: number) =
   return (Array.isArray(raw) ? raw : []).map((item, index) => mapper(item, index))
 }
 
+function getFreshCache<T>(cache: DashboardCache<T> | null) {
+  return cache && cache.expiresAt > Date.now() ? cache.value : null
+}
+
+function getWorkbenchTimeout() {
+  return Number.isFinite(WORKBENCH_REQUEST_TIMEOUT) && WORKBENCH_REQUEST_TIMEOUT > 0
+    ? WORKBENCH_REQUEST_TIMEOUT
+    : 4500
+}
+
 function requestOrDefault<T>(url: string, fallback: T, params?: Record<string, unknown>) {
   return http<unknown>({
     url,
     method: 'get',
     params,
+    timeout: getWorkbenchTimeout(),
+    silentError: true,
   })
     .then((res) => res as T)
     .catch(() => fallback)
@@ -454,7 +478,11 @@ function normalizeMerchantDashboard(
 }
 
 export async function getPlatformDashboard(): Promise<PlatformWorkbenchData> {
-  const [summary, pending, businessTrend, tradeTrend, distribution, cloud, online] = await Promise.all([
+  const cached = getFreshCache(platformDashboardCache)
+  if (cached) return cached
+  if (platformDashboardInFlight) return platformDashboardInFlight
+
+  platformDashboardInFlight = Promise.all([
     requestOrDefault(`${adminApiPrefix}/admin/dashboard/workbench/summary`, {}),
     requestOrDefault(`${adminApiPrefix}/admin/dashboard/workbench/pending-audits`, {}),
     requestOrDefault(`${adminApiPrefix}/admin/dashboard/workbench/business-trend`, [], { days: 7 }),
@@ -463,12 +491,36 @@ export async function getPlatformDashboard(): Promise<PlatformWorkbenchData> {
     requestOrDefault(`${adminApiPrefix}/admin/dashboard/workbench/category-cloud`, [], { days: 7, limit: 12 }),
     requestOrDefault(`${adminApiPrefix}/admin/dashboard/workbench/online-stats`, {}),
   ])
+    .then(([summary, pending, businessTrend, tradeTrend, distribution, cloud, online]) => {
+      const data = normalizePlatformDashboard(
+        summary,
+        pending,
+        businessTrend,
+        tradeTrend,
+        distribution,
+        cloud,
+        online,
+      )
 
-  return normalizePlatformDashboard(summary, pending, businessTrend, tradeTrend, distribution, cloud, online)
+      platformDashboardCache = {
+        value: data,
+        expiresAt: Date.now() + DASHBOARD_CACHE_TTL,
+      }
+      return data
+    })
+    .finally(() => {
+      platformDashboardInFlight = null
+    })
+
+  return platformDashboardInFlight
 }
 
 export async function getMerchantDashboard(): Promise<MerchantWorkbenchData> {
-  const [summary, todo, orderTrend, deliveryTrend, overview, distribution, income, customerTrend] = await Promise.all([
+  const cached = getFreshCache(merchantDashboardCache)
+  if (cached) return cached
+  if (merchantDashboardInFlight) return merchantDashboardInFlight
+
+  merchantDashboardInFlight = Promise.all([
     requestOrDefault('/api/user/enterprise/workbench/summary', {}),
     requestOrDefault('/api/user/enterprise/workbench/todo', {}),
     requestOrDefault('/api/user/enterprise/workbench/order-trend', [], { days: 7 }),
@@ -478,8 +530,29 @@ export async function getMerchantDashboard(): Promise<MerchantWorkbenchData> {
     requestOrDefault('/api/user/enterprise/workbench/income-structure', {}),
     requestOrDefault('/api/user/enterprise/workbench/customer-trend', [], { days: 7 }),
   ])
+    .then(([summary, todo, orderTrend, deliveryTrend, overview, distribution, income, customerTrend]) => {
+      const data = normalizeMerchantDashboard(
+        summary,
+        todo,
+        orderTrend,
+        deliveryTrend,
+        overview,
+        distribution,
+        income,
+        customerTrend,
+      )
 
-  return normalizeMerchantDashboard(summary, todo, orderTrend, deliveryTrend, overview, distribution, income, customerTrend)
+      merchantDashboardCache = {
+        value: data,
+        expiresAt: Date.now() + DASHBOARD_CACHE_TTL,
+      }
+      return data
+    })
+    .finally(() => {
+      merchantDashboardInFlight = null
+    })
+
+  return merchantDashboardInFlight
 }
 
 export const getPlatformWorkbench = getPlatformDashboard

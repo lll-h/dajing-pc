@@ -180,7 +180,7 @@ init()
                 v-model="upgradeForm.businessLicense"
                 title="上传营业执照"
                 tip="支持 JPG、PNG、PDF，提交时会自动上传并按接口要求携带文件对象标识。"
-                :limit="1"
+                :limit="5"
                 :max-size-mb="20"
                 accept=".png,.jpg,.jpeg,.pdf"
               />

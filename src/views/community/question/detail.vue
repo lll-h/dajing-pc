@@ -55,11 +55,11 @@ function submitAnswer() {
   })
   answerDialogVisible.value = false
   answerContent.value = ''
-  ElMessage.success('回答已加入当前页面示例展示')
+  ElMessage.success('回答已加入当前页面')
 }
 
 function handleReport() {
-  ElMessage.success('已提交举报示例')
+  ElMessage.success('已提交举报')
 }
 
 onMounted(() => {

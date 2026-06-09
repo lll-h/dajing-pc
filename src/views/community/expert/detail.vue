@@ -33,7 +33,7 @@ async function loadData() {
 }
 
 function handleConsult() {
-  ElMessage.success('已发起咨询示例')
+  ElMessage.success('已发起咨询')
 }
 
 onMounted(() => {
@@ -101,7 +101,7 @@ onMounted(() => {
               向专家提问
             </el-button>
             <el-button plain @click="handleConsult">发起咨询</el-button>
-            <el-button plain @click="ElMessage.success('已加入收藏示例')">收藏专家</el-button>
+            <el-button plain @click="ElMessage.success('已加入收藏')">收藏专家</el-button>
           </div>
         </SectionCard>
 

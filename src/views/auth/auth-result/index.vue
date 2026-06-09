@@ -59,7 +59,7 @@ function goNext() {
 
 <template>
   <AuthPageLayout
-    title="质量创新中心平台"
+    title="AI质检猿"
     subtitle="注册、入驻、密码找回与审核流转结果统一在此展示，后续可无缝对接真实审核状态接口。"
     card-title="认证结果"
     card-description="根据当前申请或账号处理结果，查看后续建议动作。"

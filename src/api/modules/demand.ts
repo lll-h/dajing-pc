@@ -35,6 +35,21 @@ export interface DemandTransferPayload extends DemandForm {
   remark?: string
 }
 
+export interface DemandDraftPayload extends Partial<DemandForm> {
+  region?: string
+  detailAddress?: string
+  expectedFinishDate?: string
+  qualificationRequirement?: string
+  isUrgent?: boolean
+  budgetAmount?: number
+  budgetMin?: number
+  budgetMax?: number
+  attachments?: string[]
+  remark?: string
+}
+
+type DemandWritePayload = DemandDraftPayload & Partial<DemandForm> & Partial<DemandTransferPayload>
+
 interface OperatorDemandLocalState {
   assignedOrg?: string
   assignedInstitutionId?: string
@@ -128,20 +143,41 @@ function updateOperatorDemandState(id: string, updater: (state: OperatorDemandLo
 
 function normalizeDemandStatus(value: unknown): DemandStatus {
   const status = Number(value)
-  if (status === 1) return DemandStatus.Assigned
-  if (status === 2) return DemandStatus.Replied
+  if (status === 2) return DemandStatus.Closed
   if (status === 3) return DemandStatus.Processing
   if (status === 4) return DemandStatus.Completed
   if (status === 5) return DemandStatus.Closed
 
   const text = String(value || '').toLowerCase()
-  if (text.includes('close') || text.includes('invalid')) return DemandStatus.Closed
-  if (text.includes('assign')) return DemandStatus.Assigned
-  if (text.includes('reply')) return DemandStatus.Replied
-  if (text.includes('process')) return DemandStatus.Processing
-  if (text.includes('complete')) return DemandStatus.Completed
-  if (text.includes('close')) return DemandStatus.Closed
+  if (text.includes('关闭') || text.includes('close') || text.includes('invalid')) return DemandStatus.Closed
+  if (text.includes('完成') || text.includes('complete') || text.includes('finished')) return DemandStatus.Completed
+  if (text.includes('处理') || text.includes('检测') || text.includes('process')) return DemandStatus.Processing
+  if (text.includes('报价') || text.includes('回复') || text.includes('reply')) return DemandStatus.Replied
+  if (text.includes('分配') || text.includes('assign')) return DemandStatus.Assigned
   return DemandStatus.Pending
+}
+
+function normalizeDemandStatusText(value: unknown, fallbackStatus: DemandStatus) {
+  const text = String(value || '').trim()
+  const status = Number(value)
+
+  if (text && Number.isNaN(status)) return text
+  if (status === 0) return '草稿'
+  if (status === 1) return '已发布'
+  if (status === 2) return '已关闭'
+  if (status === 3) return '处理中'
+  if (status === 4) return '已完成'
+
+  const statusLabelMap: Record<DemandStatus, string> = {
+    [DemandStatus.Pending]: '待接单',
+    [DemandStatus.Assigned]: '已发布',
+    [DemandStatus.Replied]: '已报价',
+    [DemandStatus.Processing]: '处理中',
+    [DemandStatus.Completed]: '已完成',
+    [DemandStatus.Closed]: '已关闭',
+  }
+
+  return statusLabelMap[fallbackStatus]
 }
 
 function normalizeServiceType(value: unknown): ServiceType {
@@ -299,15 +335,54 @@ function buildOperatorDemandDetail(raw: unknown, id: string): DemandDetail {
 
 function normalizeDemandItem(raw: unknown): DemandItem {
   const source = toRecord(raw)
+  const status = normalizeDemandStatus(source.statusDesc || source.status)
+  const budgetMin = Number(source.budgetMin ?? source.minBudget ?? source.budgetLower)
+  const budgetMax = Number(source.budgetMax ?? source.maxBudget ?? source.budgetUpper)
+  const budgetAmount = Number(source.budgetAmount ?? source.budget)
+  const communicated = source.communicatedEnterprises || source.bidInstitutions || source.institutionNames
+  const communicatedEnterprises = Array.isArray(communicated)
+    ? communicated.map((item) => String(item)).filter(Boolean)
+    : String(communicated || '')
+        .split(/[,，、\n]/)
+        .map((item) => item.trim())
+        .filter(Boolean)
 
   return {
     id: String(source.id || source.demandId || ''),
     title: String(source.title || source.demandTitle || ''),
     serviceType: normalizeServiceType(source.category || source.serviceType),
-    enterpriseName: String(source.enterpriseName || source.publisherName || source.contactName || ''),
+    enterpriseName: String(
+      source.enterpriseName || source.publisherName || source.companyName || source.contactName || '',
+    ),
     publishMode: normalizePublishMode(source.publishMode || source.publishModeDesc),
-    status: normalizeDemandStatus(source.statusDesc || source.status),
+    status,
+    statusText: normalizeDemandStatusText(source.statusDesc ?? source.status, status),
     createdAt: formatDateTime(source.createdAt || source.createTime, { fallback: '' }),
+    publishedAt: formatDateTime(source.publishTime || source.publishedAt || source.createTime, {
+      fallback: '',
+    }),
+    expectedFinishDate: formatDateTime(source.expectedFinishDate || source.expectedCompletionTime, {
+      fallback: '',
+    }),
+    region: String(source.region || source.area || source.location || ''),
+    detailAddress: String(source.detailAddress || source.address || ''),
+    qualificationRequirement: String(
+      source.qualificationRequirement ||
+        source.qualification ||
+        source.qualifications ||
+        source.testStandard ||
+        source.certRequirement ||
+        '',
+    ),
+    isUrgent:
+      source.isUrgent === true ||
+      source.urgent === true ||
+      Number(source.isUrgent ?? source.urgent ?? 0) === 1,
+    budgetAmount: Number.isFinite(budgetAmount) ? budgetAmount : undefined,
+    budgetMin: Number.isFinite(budgetMin) ? budgetMin : undefined,
+    budgetMax: Number.isFinite(budgetMax) ? budgetMax : undefined,
+    communicatedEnterprises,
+    bidCount: Number(source.bidCount || source.communicatedCount || 0) || communicatedEnterprises.length,
     assignedOrg: source.institutionName ? String(source.institutionName) : undefined,
     contactName: String(source.contactName || source.publisherName || ''),
     contactPhone: String(source.contactPhone || source.phone || ''),
@@ -324,7 +399,7 @@ function buildDemandDetail(raw: unknown, id: string): DemandDetail {
     content: String(
       source.additionalReq || source.remark || source.sampleDesc || source.testProject || '',
     ),
-    attachments: splitAttachments(source.attachments),
+    attachments: splitAttachments(source.attachments || source.attachmentUrl),
     replyRecords: [
       {
         id: `${id}-submit`,
@@ -342,42 +417,69 @@ function buildDemandStatusQuery(status?: string) {
   return status
 }
 
+function filterDemandPage(page: PageResult<DemandItem>, params?: DemandQuery) {
+  const keyword = String(params?.keyword || '').trim().toLowerCase()
+
+  if (!keyword && !params?.status && !params?.serviceType) return page
+
+  const filtered = page.list.filter((item) => {
+    const matchKeyword =
+      !keyword ||
+      [
+        item.title,
+        item.enterpriseName,
+        item.assignedOrg,
+        item.contactName,
+        item.contactPhone,
+        item.region,
+        item.qualificationRequirement,
+        ...(item.communicatedEnterprises || []),
+      ]
+        .filter(Boolean)
+        .some((field) => String(field).toLowerCase().includes(keyword))
+    const matchStatus = !params?.status || item.status === params.status
+    const matchServiceType = !params?.serviceType || item.serviceType === params.serviceType
+
+    return matchKeyword && matchStatus && matchServiceType
+  })
+
+  return createClientPageResult(filtered, params)
+}
+
+function getOperatorDemandListFallback(params?: DemandQuery) {
+  return http<unknown>({
+    url: '/api/base/consultation/admin/list',
+    method: 'get',
+    silentError: true,
+    params: {
+      page: params?.keyword || params?.status || params?.serviceType ? 1 : params?.pageNum || 1,
+      size:
+        params?.keyword || params?.status || params?.serviceType
+          ? Math.max(Number(params?.pageSize || 10) * 10, 200)
+          : params?.pageSize || 10,
+      status:
+        params?.status === DemandStatus.Replied
+          ? 1
+          : params?.status === DemandStatus.Closed
+            ? 2
+            : undefined,
+    },
+  }).then((res) => filterDemandPage(normalizePageResult(res, normalizeOperatorDemandItem, params), params))
+}
+
 export function getDemandList(params?: DemandQuery): Promise<PageResult<DemandItem>> {
   if (isOperatorSession()) {
     return http<unknown>({
-      url: '/api/base/consultation/admin/list',
+      url: '/api/admin/admin/order/demands',
       method: 'get',
+      silentError: true,
       params: {
-        page: params?.keyword || params?.status || params?.serviceType ? 1 : params?.pageNum || 1,
-        size:
-          params?.keyword || params?.status || params?.serviceType
-            ? Math.max(Number(params?.pageSize || 10) * 10, 200)
-            : params?.pageSize || 10,
-        status:
-          params?.status === DemandStatus.Replied
-            ? 1
-            : params?.status === DemandStatus.Closed
-              ? 2
-              : undefined,
+        page: params?.pageNum || 1,
+        size: params?.pageSize || 10,
       },
-    }).then((res) => {
-      const page = normalizePageResult(res, normalizeOperatorDemandItem, params)
-      const keyword = String(params?.keyword || '').trim().toLowerCase()
-
-      const filtered = page.list.filter((item) => {
-        const matchKeyword =
-          !keyword ||
-          [item.title, item.enterpriseName, item.assignedOrg, item.contactName]
-            .filter(Boolean)
-            .some((field) => String(field).toLowerCase().includes(keyword))
-        const matchStatus = !params?.status || item.status === params.status
-        const matchServiceType = !params?.serviceType || item.serviceType === params.serviceType
-
-        return matchKeyword && matchStatus && matchServiceType
-      })
-
-      return createClientPageResult(filtered, params)
     })
+      .then((res) => filterDemandPage(normalizePageResult(res, normalizeDemandItem, params), params))
+      .catch(() => getOperatorDemandListFallback(params))
   }
 
   const isProvider = isProviderSession()
@@ -408,17 +510,26 @@ export function getDemandList(params?: DemandQuery): Promise<PageResult<DemandIt
 export function getDemandDetail(id: string): Promise<DemandDetail> {
   if (isOperatorSession()) {
     return http<unknown>({
-      url: `/api/base/consultation/${id}`,
+      url: `/api/admin/admin/order/demand/${id}`,
       method: 'get',
+      silentError: true,
     })
-      .then((res) => buildOperatorDemandDetail(res, id))
+      .then((res) => buildDemandDetail(res, id))
       .catch(() =>
-        resolveEmptyValue<DemandDetail>({
-          ...normalizeOperatorDemandItem({ id }),
-          content: '',
-          attachments: [],
-          replyRecords: [],
-        }),
+        http<unknown>({
+          url: `/api/base/consultation/${id}`,
+          method: 'get',
+          silentError: true,
+        })
+          .then((res) => buildOperatorDemandDetail(res, id))
+          .catch(() =>
+            resolveEmptyValue<DemandDetail>({
+              ...normalizeDemandItem({ id }),
+              content: '',
+              attachments: [],
+              replyRecords: [],
+            }),
+          ),
       )
   }
 
@@ -485,6 +596,7 @@ export function searchDemandInstitutions(keyword = ''): Promise<DemandInstitutio
   return http<unknown>({
     url: '/api/base/institution/search',
     method: 'get',
+    silentError: true,
     params: {
       keyword: keyword || undefined,
       page: 1,
@@ -506,9 +618,10 @@ export function searchDemandInstitutions(keyword = ''): Promise<DemandInstitutio
         })
         .filter(Boolean) as DemandInstitutionOption[],
     )
+    .catch(() => [])
 }
 
-export function createDemand(payload: DemandForm | DemandTransferPayload): Promise<string> {
+function buildDemandWritePayload(payload: DemandWritePayload) {
   const transferPayload = payload as DemandTransferPayload
   const remarkParts = [
     transferPayload.remark || '',
@@ -524,21 +637,55 @@ export function createDemand(payload: DemandForm | DemandTransferPayload): Promi
       ? `来源附件：${transferPayload.sourceAttachments.join('；')}`
       : '',
   ].filter(Boolean)
+  const budgetAmount =
+    payload.budgetAmount ??
+    payload.budgetMax ??
+    payload.budgetMin
 
+  return {
+    title: payload.title,
+    contactName: payload.contactName,
+    contactPhone: payload.contactPhone,
+    sampleName: payload.title,
+    sampleCount: 1,
+    additionalReq: payload.content,
+    category: payload.serviceType,
+    expectedFinishDate: payload.expectedFinishDate || undefined,
+    region: payload.region || undefined,
+    budgetAmount,
+    attachments: payload.attachments?.join(',') || undefined,
+    remark: [
+      payload.qualificationRequirement ? `资质要求：${payload.qualificationRequirement}` : '',
+      payload.detailAddress ? `详细地址：${payload.detailAddress}` : '',
+      typeof payload.isUrgent === 'boolean' ? `是否加急：${payload.isUrgent ? '是' : '否'}` : '',
+      remarkParts.join('\n'),
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  }
+}
+
+export function createDemand(payload: DemandForm | DemandTransferPayload): Promise<string> {
   return http<string | number>({
     url: '/api/trade/demand/publish',
     method: 'post',
-    data: {
-      title: payload.title,
-      contactName: payload.contactName,
-      contactPhone: payload.contactPhone,
-      sampleName: payload.title,
-      sampleCount: 1,
-      additionalReq: payload.content,
-      category: payload.serviceType,
-      remark: remarkParts.join('\n'),
-    },
+    data: buildDemandWritePayload(payload),
   }).then((res) => String(res || ''))
+}
+
+export function updateDemandDraft(id: string, payload: DemandDraftPayload): Promise<boolean> {
+  return http<boolean>({
+    url: `/api/trade/demand/${id}/draft`,
+    method: 'put',
+    data: buildDemandWritePayload(payload),
+  }).then(() => true)
+}
+
+export function publishDemandDraft(id: string): Promise<boolean> {
+  return http<boolean>({
+    url: `/api/trade/demand/${id}/publish`,
+    method: 'put',
+  }).then(() => true)
 }
 
 export function transferDemand(id: string, payload: DemandTransferPayload): Promise<string> {
@@ -612,26 +759,35 @@ export function acceptDemand(_id: string): Promise<boolean> {
 export function deleteDemand(id: string): Promise<boolean> {
   if (isOperatorSession()) {
     return http<boolean>({
-      url: `/api/base/consultation/admin/${id}/close`,
-      method: 'put',
-    }).then(() => {
-      updateOperatorDemandState(id, (state) => ({
-        ...state,
-        invalidClosed: true,
-        operations: [
-          ...(state.operations || []),
-          {
-            id: `${id}-delete-${Date.now()}`,
-            title: '记录已关闭',
-            time: formatDateTime(new Date().toISOString(), { fallback: '' }),
-            description: '运营方已在列表中关闭当前记录。',
-            status: OperationStatus.Warning,
-            operator: getCurrentOperatorName(),
-          },
-        ],
-      }))
-      return true
+      url: `/api/admin/admin/order/demand/${id}`,
+      method: 'delete',
+      silentError: true,
     })
+      .then(() => true)
+      .catch(() =>
+        http<boolean>({
+          url: `/api/base/consultation/admin/${id}/close`,
+          method: 'put',
+          silentError: true,
+        }).then(() => {
+          updateOperatorDemandState(id, (state) => ({
+            ...state,
+            invalidClosed: true,
+            operations: [
+              ...(state.operations || []),
+              {
+                id: `${id}-delete-${Date.now()}`,
+                title: '记录已关闭',
+                time: formatDateTime(new Date().toISOString(), { fallback: '' }),
+                description: '运营方已在列表中关闭当前记录。',
+                status: OperationStatus.Warning,
+                operator: getCurrentOperatorName(),
+              },
+            ],
+          }))
+          return true
+        }),
+      )
   }
 
   return http<boolean>({
